@@ -1,6 +1,7 @@
 'use client';
 
 import Image from 'next/image';
+import Link from 'next/link';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { authClient } from '@/lib/auth-client';
@@ -116,6 +117,25 @@ export default function LoginPage() {
           <p className="mt-6 font-mono text-[11.5px] text-[var(--ink-muted)]">
             Owner access only · local-first desk
           </p>
+
+          <nav
+            aria-label="Legal"
+            className="mt-3 flex items-center gap-3 font-mono text-[11px] text-[var(--ink-muted)]"
+          >
+            <Link
+              href="/privacy"
+              className="transition-colors duration-[120ms] hover:text-[var(--ink-secondary)]"
+            >
+              Privacy
+            </Link>
+            <span aria-hidden="true">·</span>
+            <Link
+              href="/terms"
+              className="transition-colors duration-[120ms] hover:text-[var(--ink-secondary)]"
+            >
+              Terms
+            </Link>
+          </nav>
         </div>
       </section>
     </main>
