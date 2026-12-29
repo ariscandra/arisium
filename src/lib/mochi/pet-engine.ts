@@ -1,0 +1,1292 @@
+import {
+  PET_REACTION_TO_ANIM,
+  workspaceBus,
+  type MochiAnimState,
+  type MochiNudgeKind,
+  type PetReactionAnimation,
+} from '@/lib/mochi/events';
+import {
+  MOCHI_ANIMS,
+  MOCHI_ATLAS,
+  getFlippedAnchorX,
+  type FrameAnchor,
+  type MochiFxKey,
+} from '@/lib/mochi/sprite-manifest';
+import { noopMochiSfx, type MochiSfxHook } from '@/lib/mochi/sfx';
+import type { MochiActivityLevel } from '@/lib/types';
+
+export { getFlippedAnchorX };
+
+export interface MochiNeeds {
+  energy: number;
+  boredom: number;
+  affection: number;
+}
+
+export interface DroppedTreat {
+  x: number;
+  createdAt: number;
+}
+
+export interface ActiveFx {
+  key: MochiFxKey;
+  untilMs: number; // Infinity for state-bound FX (zzz, thinking, etc.)
+  persistent: boolean;
+}
+
+export interface SpeechBubble {
+  text: string;
+  untilMs: number;
+}
+
+export interface ProactiveNudge {
+  kind: MochiNudgeKind;
+  tooltip: string;
+  createdAt: number;
+  expiresAt: number;
+  action: 'brainstorm' | 'tidy' | 'treat' | 'calendar' | 'tasks';
+}
+
+export interface MochiPetConfig {
+  viewportWidth: number;
+  scale: number;
+  stayHere: boolean;
+  activityLevel: MochiActivityLevel;
+  reducedMotion: boolean;
+  sfxEnabled: boolean;
+  proactiveNudgesEnabled: boolean;
+  showAmbientGreetings: boolean;
+}
+
+export interface RestoreNeedsResult {
+  welcomeBack: boolean;
+  greeting: string | null;
+}
+
+export interface MochiEngineSnapshot {
+  x: number;
+  liftY: number;
+  dir: 1 | -1;
+  anim: MochiAnimState;
+  frameIndex: number;
+  anchor: FrameAnchor;
+  flippedAnchorX: number;
+  needs: MochiNeeds;
+  activity: string;
+  petProgress: number;
+  chatOpen: boolean;
+  streaming: boolean;
+  droppedTreat: DroppedTreat | null;
+  fx: ActiveFx | null;
+  bubble: SpeechBubble | null;
+  nudge: ProactiveNudge | null;
+  calendarNeedsReconnect: boolean;
+  config: MochiPetConfig;
+  tickMs: 33 | 100 | 250;
+}
+
+export const INITIAL_NEEDS: Readonly<MochiNeeds> = {
+  energy: 80,
+  boredom: 30,
+  affection: 50,
+};
+
+export const IDLE_SLEEP_MS = 300_000; // 5 minutes
+export const WELCOME_BACK_MS = 30 * 60 * 1000; // 30 minutes
+export const STROKE_THRESHOLD_PX = 110;
+export const STROKE_TELEPORT_MAX_PX = 80;
+export const GRAVITY_BASE_PX_S2 = 1500;
+export const CURIOUS_DWELL_MS = 1400;
+export const CURIOUS_COOLDOWN_MS = 25_000;
+export const POUNCE_COOLDOWN_MS = 15_000;
+export const ALERT_COOLDOWN_MS = 10_000;
+export const WALK_SPEED_PX_S = 45;
+export const TROT_SPEED_PX_S = 96;
+export const WELCOME_BACK_GREETING =
+  'Welcome back. Your desk is right where you left it.';
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+export function isLateNightHour(hour: number): boolean {
+  const normalized = ((Math.floor(hour) % 24) + 24) % 24;
+  return normalized >= 23 || normalized < 7;
+}
+
+/**
+ * Gate 1 #6 / DESIGN.md §5.5:
+ * arisium keeps 1.0x active energy drain even during late-night study hours (23:00-07:00),
+ * never 2.0x.
+ */
+export function getEnergyDrainMultiplier(hour: number): number {
+  void hour;
+  return 1.0;
+}
+
+export function getAdaptiveTickMs(
+  anim: MochiAnimState,
+  hidden = false,
+): 33 | 100 | 250 {
+  if (hidden || anim === 'CURL_SLEEP') return 250;
+  return MOCHI_ANIMS[anim].tickMs;
+}
+
+export function describeActivity(anim: MochiAnimState): string {
+  switch (anim) {
+    case 'IDLE_SIT':
+    case 'BLINK':
+      return 'sitting';
+    case 'WALK':
+      return 'walking';
+    case 'TROT':
+      return 'trotting';
+    case 'LOAF':
+      return 'loafing';
+    case 'CURL_SLEEP':
+    case 'LIE_DOWN':
+      return 'napping';
+    case 'WAKE_UP':
+    case 'WAKE_STRETCH':
+    case 'YAWN':
+      return 'waking up';
+    case 'PURR':
+      return 'purring';
+    case 'KNEAD':
+      return 'kneading';
+    case 'GROOM':
+      return 'grooming';
+    case 'ROLL_OVER':
+    case 'BELLY_UP':
+    case 'ROLL_BACK':
+      return 'belly rub';
+    case 'HELD':
+    case 'FALL':
+      return 'held';
+    case 'MEOW_CHAT':
+    case 'ATTENTIVE_CHAT':
+      return 'chatting';
+    case 'THINKING':
+      return 'thinking';
+    case 'CURIOUS_LOOK':
+      return 'curious';
+    case 'STARTLED_ALERT':
+      return 'alert';
+    case 'EAT_TREAT':
+      return 'eating treat';
+    case 'LAND':
+    case 'JUMP_JOY':
+      return 'happy';
+    case 'CROUCH':
+    case 'POUNCE':
+      return 'pouncing';
+    case 'PERCH':
+      return 'perched';
+  }
+}
+
+export interface MochiPetEngineOptions {
+  initialX?: number;
+  initialNeeds?: Partial<MochiNeeds>;
+  config?: Partial<MochiPetConfig>;
+  sfx?: MochiSfxHook;
+  rng?: () => number;
+  now?: () => number;
+}
+
+export class MochiPetEngine {
+  public x: number;
+  public liftY = 0;
+  public dir: 1 | -1 = 1;
+  public anim: MochiAnimState = 'IDLE_SIT';
+  public frameIndex = 0;
+  public needs: MochiNeeds;
+  public petProgress = 0;
+  public chatOpen = false;
+  public streaming = false;
+  public droppedTreat: DroppedTreat | null = null;
+  public fx: ActiveFx | null = null;
+  public bubble: SpeechBubble | null = null;
+  public nudge: ProactiveNudge | null = null;
+  public calendarNeedsReconnect = false;
+  public config: MochiPetConfig;
+
+  private sfx: MochiSfxHook;
+  private rng: () => number;
+  private nowFn: () => number;
+
+  private frameElapsedMs = 0;
+  private stateElapsedMs = 0;
+  private stateDurationMs = 4500;
+  private nextBlinkMs = 4200;
+  private lastUserActivityMs: number;
+  private lastTickMs: number;
+
+  // Motion targets & timers
+  private walkTargetX: number | null = null;
+  private followTrotRemainingMs = 0;
+  private vy = 0;
+  private gentleDrop = false;
+  private activeStrokeAtMs = 0;
+  private manualNap = false;
+
+  // Pounce parabola state
+  private pounceStartX = 0;
+  private pounceTargetX = 0;
+  private pounceDurationMs = 460;
+  private pounceElapsedMs = 0;
+  private pounceCooldownUntilMs = 0;
+
+  // Curious cursor state
+  private curiousDwellMs = 0;
+  private curiousCooldownUntilMs = 0;
+  private alertCooldownUntilMs = 0;
+  private lastCursorX: number | null = null;
+
+  // Bus emit throttle
+  private lastPublishedAtMs = 0;
+  private lastPublishedAnim: MochiAnimState = 'IDLE_SIT';
+
+  constructor(options: MochiPetEngineOptions = {}) {
+    this.sfx = options.sfx ?? noopMochiSfx;
+    this.rng = options.rng ?? Math.random;
+    this.nowFn = options.now ?? Date.now;
+
+    const now = this.nowFn();
+    this.lastUserActivityMs = now;
+    this.lastTickMs = now;
+
+    this.config = {
+      viewportWidth: options.config?.viewportWidth ?? 1280,
+      scale: options.config?.scale ?? MOCHI_ATLAS.scale,
+      stayHere: options.config?.stayHere ?? false,
+      activityLevel: options.config?.activityLevel ?? 'normal',
+      reducedMotion: options.config?.reducedMotion ?? false,
+      sfxEnabled: options.config?.sfxEnabled ?? false,
+      proactiveNudgesEnabled: options.config?.proactiveNudgesEnabled ?? true,
+      showAmbientGreetings: options.config?.showAmbientGreetings ?? true,
+    };
+
+    this.needs = {
+      energy: clamp(options.initialNeeds?.energy ?? INITIAL_NEEDS.energy, 0, 100),
+      boredom: clamp(options.initialNeeds?.boredom ?? INITIAL_NEEDS.boredom, 0, 100),
+      affection: clamp(
+        options.initialNeeds?.affection ?? INITIAL_NEEDS.affection,
+        0,
+        100,
+      ),
+    };
+
+    const [minX, maxX] = this.getRunwayBounds();
+    const defaultX = Math.round(this.config.viewportWidth * 0.55);
+    this.x = clamp(options.initialX ?? defaultX, minX, maxX);
+    this.nextBlinkMs = 3000 + this.rng() * 3000;
+  }
+
+  public getRunwayBounds(): [number, number] {
+    const spriteW = MOCHI_ATLAS.cellW * this.config.scale;
+    const minX = 24;
+    const maxX = Math.max(minX, this.config.viewportWidth - Math.max(120, spriteW + 24));
+    return [minX, maxX];
+  }
+
+  /**
+   * Preferred resting zone avoids overlapping the left nav links (>380px)
+   * and right ledge utilities (<vw - 280px) whenever viewport width allows.
+   */
+  public getPreferredRestBounds(): [number, number] {
+    const [minX, maxX] = this.getRunwayBounds();
+    const prefMin = 380;
+    const prefMax = this.config.viewportWidth - 280;
+    if (prefMax - prefMin >= 160) {
+      return [clamp(prefMin, minX, maxX), clamp(prefMax, minX, maxX)];
+    }
+    return [minX, maxX];
+  }
+
+  public updateConfig(patch: Partial<MochiPetConfig>): void {
+    this.config = { ...this.config, ...patch };
+    const [minX, maxX] = this.getRunwayBounds();
+    this.x = clamp(this.x, minX, maxX);
+
+    if (this.config.reducedMotion) {
+      this.walkTargetX = null;
+      this.liftY = 0;
+      if (
+        this.anim === 'WALK' ||
+        this.anim === 'TROT' ||
+        this.anim === 'CROUCH' ||
+        this.anim === 'POUNCE'
+      ) {
+        this.setAnim('IDLE_SIT');
+      }
+    }
+  }
+
+  public markUserActivity(nowMs = this.nowFn()): void {
+    this.lastUserActivityMs = nowMs;
+  }
+
+  public setAnim(next: MochiAnimState, durationMs?: number): void {
+    this.anim = next;
+    this.frameIndex = 0;
+    this.frameElapsedMs = 0;
+    this.stateElapsedMs = 0;
+
+    if (durationMs !== undefined) {
+      this.stateDurationMs = durationMs;
+    } else {
+      const def = MOCHI_ANIMS[next];
+      this.stateDurationMs = def.loop
+        ? this.pickLoopDuration(next)
+        : def.frames * def.frameMs;
+    }
+
+    // State-bound visual FX
+    if (next === 'CURL_SLEEP') {
+      this.fx = { key: 'zzz', untilMs: Number.POSITIVE_INFINITY, persistent: true };
+    } else if (next === 'THINKING') {
+      this.fx = { key: 'thinking', untilMs: Number.POSITIVE_INFINITY, persistent: true };
+    } else if (next === 'PURR' || next === 'KNEAD' || next === 'BELLY_UP') {
+      this.fx = { key: 'heart', untilMs: this.nowFn() + 3000, persistent: false };
+    } else if (this.fx?.persistent) {
+      this.fx = null;
+    }
+  }
+
+  private playSfx(event: Parameters<MochiSfxHook['play']>[0]): void {
+    if (this.config.sfxEnabled) {
+      this.sfx.play(event);
+    }
+  }
+
+  private pickLoopDuration(anim: MochiAnimState): number {
+    const mult =
+      this.config.activityLevel === 'lazy'
+        ? 1.4
+        : this.config.activityLevel === 'hyper'
+          ? 0.65
+          : 1.0;
+
+    switch (anim) {
+      case 'IDLE_SIT':
+        return Math.round((4500 + this.rng() * 5000) * mult);
+      case 'LOAF':
+        return Math.round((7000 + this.rng() * 8000) * mult);
+      case 'GROOM':
+        return Math.round(3000 + this.rng() * 4000);
+      case 'PURR':
+        return Math.round(2400 + this.rng() * 1800);
+      case 'KNEAD':
+        return Math.round(2500 + this.rng() * 2500);
+      case 'BELLY_UP':
+        return Math.round(2500 + this.rng() * 2000);
+      case 'CROUCH':
+        return Math.round(600 + this.rng() * 500);
+      case 'CURIOUS_LOOK':
+        return 1400;
+      default:
+        return 4000;
+    }
+  }
+
+  /**
+   * Reconciles elapsed absence time when reopening workspace or returning from hidden tab.
+   */
+  public restoreNeeds(
+    elapsedMs: number,
+    nowMs = this.nowFn(),
+  ): RestoreNeedsResult {
+    if (elapsedMs <= 0) {
+      return { welcomeBack: false, greeting: null };
+    }
+
+    this.lastTickMs = nowMs;
+
+    if (elapsedMs >= WELCOME_BACK_MS) {
+      const minutesAway = elapsedMs / 60_000;
+      this.needs.energy = clamp(
+        Math.max(90, this.needs.energy + (elapsedMs / 1000) * 0.3),
+        0,
+        100,
+      );
+      this.needs.affection = clamp(
+        this.needs.affection + Math.min(30, minutesAway * 0.5),
+        0,
+        100,
+      );
+      this.needs.boredom = clamp(this.needs.boredom - 15, 0, 100);
+      this.manualNap = false;
+      this.lastUserActivityMs = nowMs;
+
+      if (!this.config.reducedMotion) {
+        this.setAnim('WAKE_STRETCH');
+      } else {
+        this.setAnim('IDLE_SIT');
+      }
+
+      if (this.config.showAmbientGreetings) {
+        this.bubble = {
+          text: WELCOME_BACK_GREETING,
+          untilMs: nowMs + 4200,
+        };
+      }
+
+      return {
+        welcomeBack: true,
+        greeting: WELCOME_BACK_GREETING,
+      };
+    }
+
+    // Shorter absence: reconcile sleeping recovery or gentle calm drift
+    const dtSec = elapsedMs / 1000;
+    if (this.anim === 'CURL_SLEEP') {
+      this.needs.energy = clamp(this.needs.energy + 0.3 * dtSec, 0, 100);
+    } else {
+      this.needs.affection = clamp(this.needs.affection + 0.05 * dtSec, 0, 100);
+    }
+
+    return { welcomeBack: false, greeting: null };
+  }
+
+  /**
+   * Hover + back-and-forth stroke petting.
+   * Ignores teleports >80px, accumulates petProgress toward 110 logical px,
+   * enters PURR + heart FX, and melts 50/50 into ROLL_OVER -> BELLY_UP or KNEAD.
+   */
+  public onStroke(
+    dx: number,
+    dy: number,
+    scale = this.config.scale,
+    nowMs = this.nowFn(),
+  ): boolean {
+    const dist = Math.hypot(dx, dy);
+    if (dist <= 0.5 || dist > STROKE_TELEPORT_MAX_PX) {
+      return false;
+    }
+    if (
+      this.anim === 'HELD' ||
+      this.anim === 'FALL' ||
+      this.anim === 'EAT_TREAT' ||
+      this.anim === 'POUNCE'
+    ) {
+      return false;
+    }
+
+    this.markUserActivity(nowMs);
+    this.manualNap = false;
+    this.activeStrokeAtMs = nowMs;
+    this.walkTargetX = null;
+
+    const logicalDelta = dist / Math.max(1, scale);
+    this.petProgress += logicalDelta;
+
+    if (
+      this.anim !== 'PURR' &&
+      this.anim !== 'BELLY_UP' &&
+      this.anim !== 'ROLL_OVER' &&
+      this.anim !== 'KNEAD'
+    ) {
+      this.setAnim('PURR');
+      this.playSfx('purr');
+    } else {
+      this.fx = { key: 'heart', untilMs: nowMs + 2600, persistent: false };
+      this.stateElapsedMs = Math.min(this.stateElapsedMs, this.stateDurationMs * 0.4);
+    }
+
+    if (this.petProgress >= STROKE_THRESHOLD_PX) {
+      this.petProgress = 0;
+      this.needs.affection = Math.max(0, this.needs.affection - 25);
+      this.fx = { key: 'heart', untilMs: nowMs + 3400, persistent: false };
+
+      if (this.anim !== 'BELLY_UP' && this.anim !== 'ROLL_OVER') {
+        if (this.rng() < 0.5) {
+          this.setAnim('ROLL_OVER');
+        } else {
+          this.setAnim('KNEAD');
+        }
+        this.playSfx('trill');
+      }
+      return true;
+    }
+
+    return true;
+  }
+
+  public triggerBellyRub(nowMs = this.nowFn()): void {
+    this.markUserActivity(nowMs);
+    this.manualNap = false;
+    this.walkTargetX = null;
+    this.petProgress = 0;
+    this.needs.affection = Math.max(0, this.needs.affection - 25);
+    this.setAnim('ROLL_OVER');
+    this.fx = { key: 'heart', untilMs: nowMs + 3600, persistent: false };
+    this.playSfx('purr');
+  }
+
+  public dropTreat(targetX?: number, nowMs = this.nowFn()): void {
+    this.markUserActivity(nowMs);
+    this.manualNap = false;
+    const [minX, maxX] = this.getRunwayBounds();
+    const defaultDrop =
+      this.x + this.dir * 84 <= maxX && this.x + this.dir * 84 >= minX
+        ? this.x + this.dir * 84
+        : clamp(this.x - this.dir * 84, minX, maxX);
+    const tx = clamp(targetX ?? defaultDrop, minX, maxX);
+
+    this.droppedTreat = { x: tx, createdAt: nowMs };
+    this.playSfx('treat');
+
+    if (this.config.reducedMotion || this.config.stayHere || Math.abs(tx - this.x) <= 18) {
+      this.dir = tx >= this.x ? 1 : -1;
+      this.setAnim('EAT_TREAT');
+      return;
+    }
+
+    this.dir = tx >= this.x ? 1 : -1;
+    this.walkTargetX = tx;
+    this.setAnim('TROT', 12_000);
+  }
+
+  public nap(nowMs = this.nowFn()): void {
+    this.markUserActivity(nowMs);
+    this.manualNap = true;
+    this.walkTargetX = null;
+    this.droppedTreat = null;
+    if (this.anim !== 'CURL_SLEEP' && this.anim !== 'LIE_DOWN') {
+      this.setAnim('LIE_DOWN');
+    }
+  }
+
+  public wakeUp(nowMs = this.nowFn()): void {
+    this.markUserActivity(nowMs);
+    this.manualNap = false;
+    if (this.anim === 'CURL_SLEEP' || this.anim === 'LIE_DOWN') {
+      this.setAnim(this.config.reducedMotion ? 'IDLE_SIT' : 'WAKE_UP');
+    }
+  }
+
+  public startHold(x: number, liftY: number, nowMs = this.nowFn()): void {
+    this.markUserActivity(nowMs);
+    this.manualNap = false;
+    this.walkTargetX = null;
+    this.droppedTreat = null;
+    const [minX, maxX] = this.getRunwayBounds();
+    this.x = clamp(x, minX, maxX);
+    this.liftY = Math.max(0, liftY);
+    this.vy = 0;
+    this.setAnim('HELD', 60_000);
+  }
+
+  public moveHold(x: number, liftY: number): void {
+    if (this.anim !== 'HELD') return;
+    const [minX, maxX] = this.getRunwayBounds();
+    const clampedX = clamp(x, minX, maxX);
+    if (Math.abs(clampedX - this.x) > 1) {
+      this.dir = clampedX >= this.x ? 1 : -1;
+    }
+    this.x = clampedX;
+    this.liftY = Math.max(0, liftY);
+  }
+
+  public releaseHold(nowMs = this.nowFn()): void {
+    if (this.anim !== 'HELD') return;
+    this.markUserActivity(nowMs);
+    this.gentleDrop = this.liftY < 60;
+    if (this.liftY <= 4) {
+      this.liftY = 0;
+      this.vy = 0;
+      this.setAnim('LAND');
+      return;
+    }
+    this.vy = 0;
+    this.setAnim('FALL', 10_000);
+  }
+
+  public triggerReaction(
+    animation: PetReactionAnimation,
+    bubbleText?: string,
+    durationMs = 2200,
+    nowMs = this.nowFn(),
+  ): void {
+    if (this.anim === 'HELD' || this.anim === 'FALL') return;
+    const mapped = PET_REACTION_TO_ANIM[animation];
+    if (mapped === 'STARTLED_ALERT' && nowMs < this.alertCooldownUntilMs) {
+      return;
+    }
+    if (mapped === 'STARTLED_ALERT') {
+      this.alertCooldownUntilMs = nowMs + ALERT_COOLDOWN_MS;
+    }
+
+    this.setAnim(mapped, durationMs);
+
+    if (animation === 'purr' || animation === 'knead') {
+      this.fx = { key: 'heart', untilMs: nowMs + durationMs, persistent: false };
+      this.playSfx('purr');
+    } else if (animation === 'jump_joy') {
+      this.fx = { key: 'sparkle', untilMs: nowMs + durationMs, persistent: false };
+      this.playSfx('hop');
+    } else if (animation === 'alert') {
+      this.fx = { key: 'alert', untilMs: nowMs + durationMs, persistent: false };
+      this.playSfx('alert');
+    } else if (animation === 'meow') {
+      this.playSfx('meow');
+    }
+
+    if (bubbleText && bubbleText.trim().length > 0) {
+      this.bubble = {
+        text: bubbleText.trim().slice(0, 64),
+        untilMs: nowMs + Math.max(1800, durationMs),
+      };
+    }
+  }
+
+  public setChatState(open: boolean, nowMs = this.nowFn()): void {
+    this.chatOpen = open;
+    this.markUserActivity(nowMs);
+    if (open) {
+      this.manualNap = false;
+      this.walkTargetX = null;
+      if (this.streaming) {
+        this.setAnim('THINKING');
+      } else if (this.anim !== 'HELD' && this.anim !== 'FALL') {
+        this.setAnim('MEOW_CHAT');
+        this.playSfx('meow');
+      }
+    } else if (
+      this.anim === 'ATTENTIVE_CHAT' ||
+      this.anim === 'MEOW_CHAT' ||
+      (this.anim === 'THINKING' && !this.streaming)
+    ) {
+      this.setAnim('IDLE_SIT');
+    }
+  }
+
+  public setStreaming(active: boolean, nowMs = this.nowFn()): void {
+    this.streaming = active;
+    if (active) {
+      this.manualNap = false;
+      this.walkTargetX = null;
+      this.setAnim('THINKING', 60_000);
+    } else if (this.anim === 'THINKING') {
+      this.setAnim(this.chatOpen ? 'ATTENTIVE_CHAT' : 'IDLE_SIT');
+    }
+    this.markUserActivity(nowMs);
+  }
+
+  public onRouteChanged(nowMs = this.nowFn()): void {
+    this.markUserActivity(nowMs);
+    if (
+      this.config.stayHere ||
+      this.config.reducedMotion ||
+      this.chatOpen ||
+      this.anim === 'CURL_SLEEP' ||
+      this.anim === 'HELD' ||
+      this.anim === 'FALL'
+    ) {
+      return;
+    }
+    const [minX, maxX] = this.getPreferredRestBounds();
+    const shift = this.dir * 38;
+    const target = clamp(this.x + shift, minX, maxX);
+    this.dir = target >= this.x ? 1 : -1;
+    this.walkTargetX = target;
+    this.followTrotRemainingMs = 400;
+    this.setAnim('TROT', 400);
+  }
+
+  /**
+   * Handles fine-pointer cursor proximity & fast sweep pounce triggers.
+   */
+  public onCursorMove(
+    cursorX: number,
+    cursorNearLedge: boolean,
+    speedPxPerSec: number,
+    dtMs: number,
+    nowMs = this.nowFn(),
+  ): void {
+    this.lastCursorX = cursorX;
+    if (
+      this.config.stayHere ||
+      this.config.reducedMotion ||
+      this.chatOpen ||
+      this.anim === 'CURL_SLEEP' ||
+      this.anim === 'LIE_DOWN' ||
+      this.anim === 'HELD' ||
+      this.anim === 'FALL' ||
+      this.anim === 'EAT_TREAT' ||
+      this.anim === 'BELLY_UP' ||
+      this.anim === 'ROLL_OVER' ||
+      this.anim === 'ROLL_BACK' ||
+      this.anim === 'CROUCH' ||
+      this.anim === 'POUNCE' ||
+      this.droppedTreat !== null
+    ) {
+      this.curiousDwellMs = 0;
+      return;
+    }
+
+    const spriteW = MOCHI_ATLAS.cellW * this.config.scale;
+    const catCenterX = this.x + spriteW / 2;
+    const dx = cursorX - catCenterX;
+    const distWidths = Math.abs(dx) / spriteW;
+
+    if (!cursorNearLedge || distWidths < 1.4 || distWidths > 5.5) {
+      this.curiousDwellMs = 0;
+      return;
+    }
+
+    // Fast cursor sweep -> CROUCH -> POUNCE (15s cooldown)
+    if (
+      speedPxPerSec > 400 * this.config.scale &&
+      nowMs >= this.pounceCooldownUntilMs
+    ) {
+      this.pounceCooldownUntilMs = nowMs + POUNCE_COOLDOWN_MS;
+      this.curiousDwellMs = 0;
+      this.dir = dx >= 0 ? 1 : -1;
+      const [minX, maxX] = this.getRunwayBounds();
+      const maxLeap = 5 * spriteW;
+      const desired = catCenterX + Math.sign(dx) * Math.min(Math.abs(dx), maxLeap) - spriteW / 2;
+      this.pounceTargetX = clamp(desired, minX, maxX);
+      this.setAnim('CROUCH');
+      return;
+    }
+
+    // Resting/gentle cursor nearby for 1.4s -> curious approach (25s cooldown)
+    if (nowMs >= this.curiousCooldownUntilMs) {
+      this.curiousDwellMs += Math.max(0, dtMs);
+      if (this.curiousDwellMs >= CURIOUS_DWELL_MS) {
+        this.curiousDwellMs = 0;
+        this.curiousCooldownUntilMs = nowMs + CURIOUS_COOLDOWN_MS;
+        this.dir = dx >= 0 ? 1 : -1;
+        const [minX, maxX] = this.getRunwayBounds();
+        const stopDist = spriteW * 0.8;
+        const target = clamp(
+          cursorX - Math.sign(dx) * stopDist - spriteW / 2,
+          minX,
+          maxX,
+        );
+        this.walkTargetX = target;
+        this.setAnim('TROT', 5000);
+      }
+    }
+  }
+
+  public setProactiveNudge(nudge: ProactiveNudge | null): void {
+    this.nudge = nudge;
+  }
+
+  public clearBubble(): void {
+    this.bubble = null;
+  }
+
+  /**
+   * Advances simulation by dtMs. Pure deterministic step (inject nowMs & localHour for unit tests).
+   */
+  public tick(
+    dtMs: number,
+    nowMs = this.nowFn(),
+    localHour = new Date(nowMs).getHours(),
+  ): void {
+    if (dtMs <= 0) return;
+    const clampedDt = Math.min(dtMs, 500);
+    const dtSec = clampedDt / 1000;
+    this.lastTickMs = nowMs;
+
+    // Expire transient FX, speech bubbles, and proactive nudges
+    if (this.fx && !this.fx.persistent && nowMs >= this.fx.untilMs) {
+      this.fx = null;
+    }
+    if (this.bubble && nowMs >= this.bubble.untilMs) {
+      this.bubble = null;
+    }
+    if (this.nudge && nowMs >= this.nudge.expiresAt) {
+      this.nudge = null;
+    }
+
+    // 1. Update three needs (strictly 1.0x drain late at night!)
+    this.updateNeeds(dtSec, localHour);
+
+    // 2. Advance sprite frame timer (with stroke petting speedup on PURR / BELLY_UP)
+    const def = MOCHI_ANIMS[this.anim];
+    const strokeActive = nowMs - this.activeStrokeAtMs < 350;
+    let speedMult = 1.0;
+    if (strokeActive && this.anim === 'PURR') speedMult = 1.45;
+    if (strokeActive && this.anim === 'BELLY_UP') speedMult = 1.65;
+
+    this.frameElapsedMs += clampedDt * speedMult;
+    const stepMs = def.frameMs;
+    while (this.frameElapsedMs >= stepMs) {
+      this.frameElapsedMs -= stepMs;
+      if (this.frameIndex + 1 < def.frames) {
+        this.frameIndex++;
+      } else if (def.loop) {
+        this.frameIndex = 0;
+      } else {
+        this.onOneShotComplete(nowMs);
+        break;
+      }
+    }
+
+    this.stateElapsedMs += clampedDt;
+
+    // 3. Advance physics & horizontal locomotion
+    this.updatePhysics(dtSec, clampedDt);
+
+    // 4. Autonomy & idle sleep decisions
+    this.updateAutonomy(nowMs, localHour);
+  }
+
+  private updateNeeds(dtSec: number, localHour: number): void {
+    const drainMult = getEnergyDrainMultiplier(localHour); // Always 1.0
+
+    switch (this.anim) {
+      case 'WALK':
+        this.needs.energy -= 0.15 * drainMult * dtSec;
+        this.needs.boredom -= 1.5 * dtSec;
+        this.needs.affection += 0.05 * dtSec;
+        break;
+      case 'TROT':
+        this.needs.energy -= 0.35 * drainMult * dtSec;
+        this.needs.boredom -= 2.5 * dtSec;
+        this.needs.affection += 0.05 * dtSec;
+        break;
+      case 'POUNCE':
+      case 'JUMP_JOY':
+        this.needs.energy -= 0.30 * drainMult * dtSec;
+        this.needs.boredom -= 2.0 * dtSec;
+        this.needs.affection += 0.05 * dtSec;
+        break;
+      case 'CURL_SLEEP':
+        this.needs.energy += 0.30 * dtSec;
+        this.needs.affection += 0.02 * dtSec;
+        break;
+      case 'LOAF':
+        this.needs.boredom += 0.5 * dtSec;
+        this.needs.affection += 0.05 * dtSec;
+        break;
+      case 'PURR':
+      case 'KNEAD':
+      case 'BELLY_UP':
+        this.needs.affection -= 5.0 * dtSec;
+        break;
+      case 'IDLE_SIT':
+      case 'BLINK':
+      case 'ATTENTIVE_CHAT':
+      case 'CURIOUS_LOOK':
+        this.needs.boredom += 0.8 * dtSec;
+        this.needs.affection += 0.05 * dtSec;
+        break;
+      default:
+        this.needs.affection += 0.05 * dtSec;
+        break;
+    }
+
+    this.needs.energy = clamp(this.needs.energy, 0, 100);
+    this.needs.boredom = clamp(this.needs.boredom, 0, 100);
+    this.needs.affection = clamp(this.needs.affection, 0, 100);
+  }
+
+  private updatePhysics(dtSec: number, dtMs: number): void {
+    const [minX, maxX] = this.getRunwayBounds();
+
+    // Gravity fall after scruff pickup release
+    if (this.anim === 'FALL') {
+      this.vy += GRAVITY_BASE_PX_S2 * this.config.scale * dtSec;
+      this.liftY -= this.vy * dtSec;
+      if (this.liftY <= 0) {
+        this.liftY = 0;
+        this.vy = 0;
+        this.setAnim('LAND');
+      }
+      return;
+    }
+
+    // Parabolic pounce arc: lift = 4 * 10 * scale * t * (1 - t)
+    if (this.anim === 'POUNCE') {
+      this.pounceElapsedMs += dtMs;
+      const t = clamp(this.pounceElapsedMs / this.pounceDurationMs, 0, 1);
+      this.x = clamp(
+        this.pounceStartX + (this.pounceTargetX - this.pounceStartX) * t,
+        minX,
+        maxX,
+      );
+      this.liftY = 4 * 10 * this.config.scale * t * (1 - t);
+      if (t >= 1) {
+        this.liftY = 0;
+        this.setAnim('LAND');
+      }
+      return;
+    }
+
+    // Horizontal walking / trotting
+    if (
+      (this.anim === 'WALK' || this.anim === 'TROT') &&
+      !this.config.reducedMotion
+    ) {
+      if (this.followTrotRemainingMs > 0) {
+        this.followTrotRemainingMs = Math.max(0, this.followTrotRemainingMs - dtMs);
+      }
+
+      const speed = this.anim === 'TROT' ? TROT_SPEED_PX_S : WALK_SPEED_PX_S;
+      const activityMult =
+        this.config.activityLevel === 'hyper'
+          ? 1.18
+          : this.config.activityLevel === 'lazy'
+            ? 0.85
+            : 1.0;
+
+      if (this.walkTargetX !== null) {
+        const dx = this.walkTargetX - this.x;
+        const step = speed * activityMult * dtSec;
+        if (Math.abs(dx) <= Math.max(step, 4)) {
+          this.x = clamp(this.walkTargetX, minX, maxX);
+          this.walkTargetX = null;
+
+          if (this.droppedTreat && Math.abs(this.droppedTreat.x - this.x) <= 20) {
+            this.setAnim('EAT_TREAT');
+            return;
+          }
+          if (this.followTrotRemainingMs <= 0) {
+            this.setAnim('CURIOUS_LOOK', 1200);
+          }
+          return;
+        }
+        this.dir = dx >= 0 ? 1 : -1;
+        this.x = clamp(this.x + this.dir * step, minX, maxX);
+      } else {
+        const nextX = this.x + this.dir * speed * activityMult * dtSec;
+        if (nextX <= minX) {
+          this.x = minX;
+          this.dir = 1;
+        } else if (nextX >= maxX) {
+          this.x = maxX;
+          this.dir = -1;
+        } else {
+          this.x = nextX;
+        }
+      }
+    }
+  }
+
+  private onOneShotComplete(nowMs: number): void {
+    switch (this.anim) {
+      case 'BLINK':
+        this.setAnim('IDLE_SIT');
+        this.nextBlinkMs = 3000 + this.rng() * 3000;
+        break;
+      case 'LIE_DOWN':
+        this.setAnim('CURL_SLEEP');
+        break;
+      case 'WAKE_UP':
+        this.setAnim(this.config.reducedMotion ? 'IDLE_SIT' : 'WAKE_STRETCH');
+        break;
+      case 'WAKE_STRETCH':
+        if (this.rng() < 0.5) {
+          this.setAnim('YAWN');
+        } else {
+          this.setAnim('IDLE_SIT');
+        }
+        break;
+      case 'YAWN':
+        this.setAnim('IDLE_SIT');
+        break;
+      case 'ROLL_OVER':
+        this.setAnim('BELLY_UP');
+        break;
+      case 'ROLL_BACK':
+        this.setAnim('IDLE_SIT');
+        break;
+      case 'MEOW_CHAT':
+        this.setAnim(
+          this.streaming
+            ? 'THINKING'
+            : this.chatOpen
+              ? 'ATTENTIVE_CHAT'
+              : 'IDLE_SIT',
+        );
+        break;
+      case 'EAT_TREAT':
+        this.droppedTreat = null;
+        this.needs.affection = Math.max(0, this.needs.affection - 40);
+        this.fx = { key: 'heart', untilMs: nowMs + 2600, persistent: false };
+        this.setAnim('JUMP_JOY');
+        this.playSfx('hop');
+        break;
+      case 'LAND':
+        if (this.gentleDrop) {
+          this.gentleDrop = false;
+          this.setAnim('PURR');
+          this.playSfx('purr');
+        } else {
+          this.setAnim('IDLE_SIT');
+        }
+        break;
+      case 'JUMP_JOY':
+      case 'STARTLED_ALERT':
+        this.setAnim(
+          this.streaming
+            ? 'THINKING'
+            : this.chatOpen
+              ? 'ATTENTIVE_CHAT'
+              : 'IDLE_SIT',
+        );
+        break;
+      case 'POUNCE':
+        this.liftY = 0;
+        this.setAnim('LAND');
+        break;
+      default:
+        this.setAnim('IDLE_SIT');
+        break;
+    }
+  }
+
+  private updateAutonomy(nowMs: number, localHour: number): void {
+    // Never interrupt held, falling, streaming, eating, or one-shot transitions
+    const def = MOCHI_ANIMS[this.anim];
+    if (
+      !def.loop ||
+      this.anim === 'HELD' ||
+      this.anim === 'FALL' ||
+      this.anim === 'THINKING' ||
+      this.droppedTreat !== null
+    ) {
+      return;
+    }
+
+    // CROUCH transitions cleanly into POUNCE
+    if (this.anim === 'CROUCH') {
+      if (this.stateElapsedMs >= this.stateDurationMs) {
+        this.pounceStartX = this.x;
+        this.pounceElapsedMs = 0;
+        this.setAnim('POUNCE', this.pounceDurationMs);
+        this.playSfx('hop');
+      }
+      return;
+    }
+
+    // Chat drawer open holds ATTENTIVE_CHAT calmly
+    if (this.chatOpen) {
+      if (this.anim !== 'ATTENTIVE_CHAT') {
+        this.setAnim('ATTENTIVE_CHAT');
+      }
+      return;
+    }
+
+    // Natural idle sleep: energy < 15 OR user idle >= 5 minutes (300_000 ms)
+    const idleMs = nowMs - this.lastUserActivityMs;
+    if (
+      this.anim !== 'CURL_SLEEP' &&
+      (this.needs.energy < 15 || idleMs >= IDLE_SLEEP_MS)
+    ) {
+      this.walkTargetX = null;
+      this.setAnim('LIE_DOWN');
+      return;
+    }
+
+    // Wake naturally once rested if not manually napping & user is active
+    if (this.anim === 'CURL_SLEEP') {
+      if (!this.manualNap && this.needs.energy >= 95 && idleMs < IDLE_SLEEP_MS) {
+        this.setAnim('WAKE_UP');
+      }
+      return;
+    }
+
+    // Slow blink during IDLE_SIT every 3-6s
+    if (this.anim === 'IDLE_SIT' && this.stateElapsedMs >= this.nextBlinkMs) {
+      this.setAnim('BLINK');
+      return;
+    }
+
+    // Loop timer expiry -> choose next organic state
+    if (this.stateElapsedMs < this.stateDurationMs) {
+      return;
+    }
+
+    if (this.anim === 'BELLY_UP') {
+      this.setAnim('ROLL_BACK');
+      return;
+    }
+
+    if (this.anim === 'PURR') {
+      if (this.rng() < 0.3) {
+        this.setAnim('KNEAD');
+      } else {
+        this.setAnim('IDLE_SIT');
+      }
+      return;
+    }
+
+    if (this.anim === 'KNEAD' || this.anim === 'GROOM' || this.anim === 'CURIOUS_LOOK') {
+      this.setAnim('IDLE_SIT');
+      return;
+    }
+
+    if (this.anim === 'WALK' || this.anim === 'TROT') {
+      this.walkTargetX = null;
+      this.setAnim(isLateNightHour(localHour) ? 'LOAF' : 'IDLE_SIT');
+      return;
+    }
+
+    // From IDLE_SIT or LOAF, pick next cozy or roaming state
+    this.chooseNextAutonomousState(localHour);
+  }
+
+  private chooseNextAutonomousState(localHour: number): void {
+    const lateNight = isLateNightHour(localHour);
+    const canRoam = !this.config.stayHere && !this.config.reducedMotion;
+    const roll = this.rng();
+
+    // High boredom encourages a stroll if allowed
+    if (canRoam && this.needs.boredom > 72 && this.needs.energy > 30) {
+      this.startAutonomousWalk(this.needs.boredom > 88 && !lateNight);
+      return;
+    }
+
+    if (lateNight) {
+      // Late-night study room: higher weight for cozy LOAF / IDLE_SIT
+      if (roll < 0.55) {
+        this.setAnim('LOAF');
+      } else if (roll < 0.83) {
+        this.setAnim('IDLE_SIT');
+      } else if (roll < 0.90) {
+        this.setAnim('GROOM');
+      } else if (canRoam) {
+        this.startAutonomousWalk(false);
+      } else {
+        this.setAnim('LOAF');
+      }
+      return;
+    }
+
+    // Daytime / evening study room
+    const walkCutoff =
+      this.config.activityLevel === 'hyper'
+        ? 0.55
+        : this.config.activityLevel === 'lazy'
+          ? 0.18
+          : 0.36;
+
+    if (canRoam && roll < walkCutoff) {
+      this.startAutonomousWalk(this.config.activityLevel === 'hyper' && this.rng() < 0.35);
+    } else if (roll < walkCutoff + 0.32) {
+      this.setAnim('IDLE_SIT');
+    } else if (roll < walkCutoff + 0.52) {
+      this.setAnim('LOAF');
+    } else {
+      this.setAnim('GROOM');
+    }
+  }
+
+  private startAutonomousWalk(trot: boolean): void {
+    const [restMin, restMax] = this.getPreferredRestBounds();
+    const target = Math.round(restMin + this.rng() * (restMax - restMin));
+    this.dir = target >= this.x ? 1 : -1;
+    this.walkTargetX = target;
+    this.setAnim(trot ? 'TROT' : 'WALK', 4500 + this.rng() * 4500);
+  }
+
+  public getCurrentAnchor(): FrameAnchor {
+    const def = MOCHI_ANIMS[this.anim];
+    const idx = clamp(this.frameIndex, 0, def.anchors.length - 1);
+    return def.anchors[idx];
+  }
+
+  public getSnapshot(hidden = false): MochiEngineSnapshot {
+    const anchor = this.getCurrentAnchor();
+    const flippedAnchorX =
+      this.dir === -1 ? getFlippedAnchorX(anchor.x) : anchor.x;
+
+    return {
+      x: this.x,
+      liftY: this.liftY,
+      dir: this.dir,
+      anim: this.anim,
+      frameIndex: this.frameIndex,
+      anchor,
+      flippedAnchorX,
+      needs: { ...this.needs },
+      activity: describeActivity(this.anim),
+      petProgress: this.petProgress,
+      chatOpen: this.chatOpen,
+      streaming: this.streaming,
+      droppedTreat: this.droppedTreat ? { ...this.droppedTreat } : null,
+      fx: this.fx ? { ...this.fx } : null,
+      bubble: this.bubble ? { ...this.bubble } : null,
+      nudge: this.nudge ? { ...this.nudge } : null,
+      calendarNeedsReconnect: this.calendarNeedsReconnect,
+      config: { ...this.config },
+      tickMs: getAdaptiveTickMs(this.anim, hidden),
+    };
+  }
+
+  public publishPositionIfNeeded(
+    bus = workspaceBus,
+    force = false,
+    nowMs = this.nowFn(),
+  ): void {
+    if (
+      !force &&
+      this.anim === this.lastPublishedAnim &&
+      nowMs - this.lastPublishedAtMs < 250
+    ) {
+      return;
+    }
+    this.lastPublishedAtMs = nowMs;
+    this.lastPublishedAnim = this.anim;
+    bus.emit('mochi:position', {
+      x: Math.round(this.x),
+      dir: this.dir,
+      anim: this.anim,
+      energy: Math.round(this.needs.energy),
+      boredom: Math.round(this.needs.boredom),
+      affection: Math.round(this.needs.affection),
+      activity: describeActivity(this.anim),
+    });
+  }
+
+  /**
+   * Wires all WorkspaceEventBus subscriptions cleanly. Returns an unsubscribe cleanup fn.
+   */
+  public attachWorkspaceBus(bus = workspaceBus): () => void {
+    const unsubs = [
+      bus.on('task:completed', () => {
+        this.triggerReaction('jump_joy', undefined, 1600);
+      }),
+      bus.on('doc:imported', () => {
+        // Turn curiously toward center of ledge and play brief startled alert
+        const center = this.config.viewportWidth / 2;
+        this.dir = center >= this.x ? 1 : -1;
+        this.triggerReaction('alert', undefined, 1600);
+      }),
+      bus.on('note:tidied', () => {
+        this.triggerReaction('purr', undefined, 2400);
+      }),
+      bus.on('route:changed', () => {
+        this.onRouteChanged();
+      }),
+      bus.on('ai:streaming', ({ active }) => {
+        this.setStreaming(active);
+      }),
+      bus.on('calendar:reconnect_needed', ({ needsReconnect }) => {
+        this.calendarNeedsReconnect = needsReconnect;
+      }),
+      bus.on('mochi:reaction', ({ animation, bubbleText, durationMs }) => {
+        this.triggerReaction(animation, bubbleText, durationMs);
+      }),
+      bus.on('mochi:chat-state', ({ open }) => {
+        this.setChatState(open);
+      }),
+      bus.on('mochi:feed-treat', ({ x }) => {
+        this.dropTreat(x);
+      }),
+    ];
+
+    this.publishPositionIfNeeded(bus, true);
+
+    return () => {
+      for (const unsub of unsubs) unsub();
+    };
+  }
+}

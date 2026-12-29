@@ -1,0 +1,153 @@
+'use client';
+
+import { useEffect, useRef, type ReactNode } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
+import { MochiChatDrawer } from '@/components/mochi/MochiChatDrawer';
+import { MochiPetHost } from '@/components/mochi/MochiPetHost';
+import { CommandPalette } from '@/components/shell/CommandPalette';
+import { DeskLedge } from '@/components/shell/DeskLedge';
+import { QuickCapturePopover } from '@/components/shell/QuickCapturePopover';
+import { ShortcutSheet } from '@/components/shell/ShortcutSheet';
+import { useSync } from '@/components/shell/SyncProvider';
+import { ToastViewport } from '@/components/shell/ToastViewport';
+import { TopUtilityStrip } from '@/components/shell/TopUtilityStrip';
+import { useWorkspaceOverlays } from '@/components/shell/WorkspaceOverlayContext';
+import { useChordHotkey, useHotkey } from '@/lib/hooks/use-hotkey';
+import { triggerLastUndoToast } from '@/lib/hooks/use-toast';
+import { workspaceBus } from '@/lib/mochi/events';
+
+function isFocusedStudioRoute(pathname: string): boolean {
+  return (
+    (pathname.startsWith('/library/') && pathname !== '/library') ||
+    (pathname.startsWith('/notes/') && pathname !== '/notes')
+  );
+}
+
+export function WorkspaceShell({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const { triggerSync } = useSync();
+  const {
+    commandPaletteOpen,
+    setCommandPaletteOpen,
+    shortcutSheetOpen,
+    setShortcutSheetOpen,
+    quickCaptureOpen,
+    setQuickCaptureOpen,
+  } = useWorkspaceOverlays();
+
+  const isFocused = isFocusedStudioRoute(pathname);
+  const prevPathnameRef = useRef<string>(pathname);
+
+  useEffect(() => {
+    if (prevPathnameRef.current !== pathname) {
+      workspaceBus.emit('route:changed', {
+        from: prevPathnameRef.current,
+        to: pathname,
+      });
+      prevPathnameRef.current = pathname;
+    }
+  }, [pathname]);
+
+  useHotkey(
+    'mod+k',
+    () => {
+      setShortcutSheetOpen(false);
+      setQuickCaptureOpen(false);
+      setCommandPaletteOpen(!commandPaletteOpen);
+    },
+    { allowInInput: true },
+  );
+
+  useHotkey(
+    '?',
+    () => {
+      setCommandPaletteOpen(false);
+      setQuickCaptureOpen(false);
+      setShortcutSheetOpen(!shortcutSheetOpen);
+    },
+    { allowInInput: false },
+  );
+
+  useHotkey(
+    'mod+/',
+    () => {
+      setCommandPaletteOpen(false);
+      setQuickCaptureOpen(false);
+      setShortcutSheetOpen(!shortcutSheetOpen);
+    },
+    { allowInInput: true },
+  );
+
+  useHotkey(
+    'alt+c',
+    () => {
+      setCommandPaletteOpen(false);
+      setShortcutSheetOpen(false);
+      setQuickCaptureOpen(!quickCaptureOpen);
+    },
+    { allowInInput: true },
+  );
+
+  useHotkey(
+    'mod+,',
+    () => {
+      router.push('/settings');
+    },
+    { allowInInput: true },
+  );
+
+  useHotkey(
+    'mod+s',
+    () => {
+      void triggerSync();
+    },
+    { allowInInput: true },
+  );
+
+  useHotkey(
+    'mod+z',
+    () => {
+      triggerLastUndoToast();
+    },
+    { allowInInput: false, preventDefault: false },
+  );
+
+  useChordHotkey('g', {
+    d: () => router.push('/'),
+    l: () => router.push('/library'),
+    n: () => router.push('/notes'),
+    b: () => router.push('/board'),
+  });
+
+  return (
+    <div className="relative z-[var(--z-content)] flex min-h-dvh flex-col">
+      <TopUtilityStrip />
+      <main
+        className={
+          isFocused
+            ? 'w-full flex-1 pb-[var(--bottom-safe-area)]'
+            : 'mx-auto w-full max-w-[1360px] flex-1 px-4 pt-5 pb-[var(--bottom-safe-area)] lg:px-9'
+        }
+      >
+        {children}
+      </main>
+      <MochiPetHost />
+      <MochiChatDrawer />
+      <DeskLedge />
+      <ToastViewport />
+      <CommandPalette
+        open={commandPaletteOpen}
+        onOpenChange={setCommandPaletteOpen}
+      />
+      <ShortcutSheet
+        open={shortcutSheetOpen}
+        onOpenChange={setShortcutSheetOpen}
+      />
+      <QuickCapturePopover
+        open={quickCaptureOpen}
+        onOpenChange={setQuickCaptureOpen}
+      />
+    </div>
+  );
+}

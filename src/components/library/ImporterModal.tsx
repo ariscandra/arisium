@@ -1,0 +1,732 @@
+'use client';
+
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+} from 'react';
+import { ClipboardPaste, Globe, Upload, X } from 'lucide-react';
+import {
+  importFile,
+  parsePasteImport,
+  saveImportedBook,
+  type ImportedBook,
+} from '@/lib/import';
+import {
+  COVER_ACCENTS,
+  COVER_ACCENT_HEX,
+  countWords,
+  formatWordCount,
+  renderMarkdownToSafeHtml,
+} from '@/lib/import/sanitize';
+import { useHotkey } from '@/lib/hooks/use-hotkey';
+import { useToast } from '@/lib/hooks/use-toast';
+import { usePauseLenis } from '@/components/shell/WorkspaceOverlayContext';
+import { workspaceBus } from '@/lib/mochi/events';
+import type { LibraryItem } from '@/lib/types';
+
+export type ImporterTab = 'file' | 'paste' | 'url';
+
+export interface ImporterModalProps {
+  initialTab?: ImporterTab;
+  initialImported?: ImportedBook | null;
+  initialPasteText?: string;
+  initialPasteHtml?: string;
+  onClose: () => void;
+  onSaved: (doc: LibraryItem) => void;
+}
+
+export function ImporterModal({
+  initialTab = 'file',
+  initialImported = null,
+  initialPasteText = '',
+  initialPasteHtml = '',
+  onClose,
+  onSaved,
+}: ImporterModalProps) {
+  const { toast } = useToast();
+  usePauseLenis(true);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const tidyAbortRef = useRef<AbortController | null>(null);
+
+  const initialResolved = useMemo<{
+    book: ImportedBook | null;
+    error: string | null;
+  }>(() => {
+    if (initialImported) return { book: initialImported, error: null };
+    if (initialPasteHtml || initialPasteText) {
+      try {
+        return {
+          book: parsePasteImport(initialPasteHtml, initialPasteText),
+          error: null,
+        };
+      } catch (err) {
+        return {
+          book: null,
+          error: err instanceof Error ? err.message : 'Could not read clipboard text.',
+        };
+      }
+    }
+    return { book: null, error: null };
+  }, [initialImported, initialPasteHtml, initialPasteText]);
+
+  const [tab, setTab] = useState<ImporterTab>(initialTab);
+  const [imported, setImported] = useState<ImportedBook | null>(initialResolved.book);
+  const [title, setTitle] = useState(initialResolved.book?.title ?? '');
+  const [author, setAuthor] = useState(initialResolved.book?.author ?? '');
+  const [tagsText, setTagsText] = useState(
+    initialResolved.book?.tags.join(', ') ?? '',
+  );
+  const [coverAccent, setCoverAccent] = useState(
+    initialResolved.book?.coverAccent ?? 'indigo',
+  );
+  const [error, setError] = useState<string | null>(initialResolved.error);
+  const [isDragging, setIsDragging] = useState(false);
+
+  // Paste tab state
+  const [pastePlain, setPastePlain] = useState(initialPasteText);
+  const [pasteHtml, setPasteHtml] = useState(initialPasteHtml);
+
+  // URL tab state
+  const [urlInput, setUrlInput] = useState('');
+  const [fetchingUrl, setFetchingUrl] = useState(false);
+
+  // Optional pre-save streaming AI Tidy state
+  const [tidying, setTidying] = useState(false);
+  const [tidiedPreview, setTidiedPreview] = useState<string | null>(null);
+  const [tidyAccepted, setTidyAccepted] = useState(false);
+
+  useHotkey('esc', () => {
+    if (tidying) {
+      tidyAbortRef.current?.abort();
+      setTidying(false);
+      return;
+    }
+    onClose();
+  }, { allowInInput: true });
+
+  useEffect(() => {
+    return () => {
+      tidyAbortRef.current?.abort();
+    };
+  }, []);
+
+  const applyImported = (book: ImportedBook) => {
+    setImported(book);
+    setTitle(book.title);
+    setAuthor(book.author ?? '');
+    setTagsText(book.tags.join(', '));
+    setCoverAccent(book.coverAccent);
+    setError(null);
+    setTidiedPreview(null);
+    setTidyAccepted(false);
+  };
+
+  const handleFileList = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file) return;
+    setError(null);
+    try {
+      const book = await importFile(file);
+      applyImported(book);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not read that file. Try another format.',
+      );
+    }
+  };
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDragging(false);
+    void handleFileList(event.dataTransfer.files);
+  };
+
+  const handlePasteArea = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const html = event.clipboardData.getData('text/html');
+    const plain = event.clipboardData.getData('text/plain');
+    if (html || plain) {
+      event.preventDefault();
+      setPasteHtml(html);
+      setPastePlain(plain);
+      try {
+        const book = parsePasteImport(html, plain);
+        applyImported(book);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not parse pasted text.');
+      }
+    }
+  };
+
+  const handleParsePaste = () => {
+    setError(null);
+    try {
+      const book = parsePasteImport(pasteHtml, pastePlain);
+      applyImported(book);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Paste text or HTML first.');
+    }
+  };
+
+  const handleFetchUrl = async () => {
+    const raw = urlInput.trim();
+    if (!raw.startsWith('https://')) {
+      setError('Enter a full URL starting with https://.');
+      return;
+    }
+
+    setError(null);
+    setFetchingUrl(true);
+    try {
+      const res = await fetch('/api/import/url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: raw }),
+      });
+      const data = (await res.json()) as ImportedBook & { error?: string };
+      if (!res.ok) {
+        setError(
+          data.error ||
+            'Could not fetch that URL. Download the .html or .epub and drop it in the File tab.',
+        );
+        return;
+      }
+      applyImported(data);
+    } catch {
+      setError(
+        'Could not reach the URL fetcher. Download the .html or .epub and drop it in the File tab.',
+      );
+    } finally {
+      setFetchingUrl(false);
+    }
+  };
+
+  const handleStartTidy = async () => {
+    if (!imported || tidying) return;
+    const targetChapter = imported.chapters[0];
+    if (!targetChapter) return;
+
+    setError(null);
+    setTidying(true);
+    setTidiedPreview('');
+    setTidyAccepted(false);
+
+    const controller = new AbortController();
+    tidyAbortRef.current = controller;
+
+    try {
+      const res = await fetch('/api/ai/tidy-markdown', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ markdown: targetChapter.contentMarkdown }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(
+          errBody.error ||
+            'Could not reach the tidy service right now. Original text is untouched.',
+        );
+        setTidiedPreview(null);
+        setTidying(false);
+        return;
+      }
+
+      if (!res.body) {
+        setTidying(false);
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let acc = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        acc += decoder.decode(value, { stream: true });
+        setTidiedPreview(acc);
+      }
+    } catch (err) {
+      if ((err as Error)?.name !== 'AbortError') {
+        setError('Tidy stream ended early. Original text is untouched.');
+      }
+    } finally {
+      setTidying(false);
+      tidyAbortRef.current = null;
+    }
+  };
+
+  const handleStopTidy = () => {
+    tidyAbortRef.current?.abort();
+    setTidying(false);
+  };
+
+  const handleAcceptTidy = () => {
+    if (!imported || !tidiedPreview) return;
+    const cleaned = tidiedPreview.trim();
+    if (!cleaned) return;
+    const nextChapters = imported.chapters.map((ch, idx) =>
+      idx === 0
+        ? {
+            ...ch,
+            contentMarkdown: cleaned,
+            rawSnapshot: ch.rawSnapshot ?? ch.contentMarkdown,
+            wordCount: countWords(cleaned),
+          }
+        : ch,
+    );
+    const totalWordCount = nextChapters.reduce((sum, ch) => sum + ch.wordCount, 0);
+    setImported({ ...imported, chapters: nextChapters, totalWordCount });
+    setTidiedPreview(null);
+    setTidyAccepted(true);
+  };
+
+  const handleSave = async () => {
+    if (!imported) return;
+    const cleanTitle = title.trim() || imported.title;
+    const tags = Array.from(
+      new Set(
+        tagsText
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean),
+      ),
+    ).slice(0, 32);
+
+    try {
+      const saved = await saveImportedBook(imported, {
+        title: cleanTitle,
+        author: author.trim() || null,
+        tags,
+        coverAccent,
+      });
+
+      const firstBody = imported.chapters[0]?.contentMarkdown ?? '';
+      const paragraphBreaks = (firstBody.match(/\n\n+/g) ?? []).length;
+      const isMessyPlaintext =
+        !tidyAccepted &&
+        (imported.sourceType === 'txt' || imported.sourceType === 'paste') &&
+        firstBody.length > 600 &&
+        paragraphBreaks < Math.max(2, Math.floor(firstBody.length / 700));
+
+      workspaceBus.emit('doc:imported', {
+        documentId: saved.id,
+        title: saved.title,
+        isMessyPlaintext,
+      });
+
+      const countLabel =
+        saved.chapterCount === 1
+          ? '1 chapter'
+          : `${saved.chapterCount} chapters`;
+      toast({
+        message: `Added "${saved.title}" (${countLabel}).`,
+        tone: 'success',
+        durationMs: 5000,
+        actionLabel: 'Open reader',
+        actionHref: `/library/${saved.id}`,
+      });
+      onSaved(saved);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save this book.');
+    }
+  };
+
+  const previewHtml = useMemo(() => {
+    if (!imported?.chapters[0]) return '';
+    const source =
+      tidiedPreview !== null ? tidiedPreview : imported.chapters[0].contentMarkdown;
+    return renderMarkdownToSafeHtml(source.slice(0, 8000));
+  }, [imported, tidiedPreview]);
+
+  return (
+    <div
+      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[rgba(16,20,29,0.78)] p-4 backdrop-blur-[2px]"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Import to library"
+        className="flex max-h-[min(680px,calc(100dvh-64px))] w-full max-w-[580px] flex-col overflow-hidden rounded-[12px] border border-[var(--border-default)] bg-[var(--bg-elevated)] shadow-[0_22px_52px_rgba(4,7,13,0.65)]"
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
+          <h2 className="text-[16px] font-semibold text-[var(--ink-primary)]">
+            Import to library
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close importer"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+          >
+            <X size={16} strokeWidth={1.75} />
+          </button>
+        </div>
+
+        {/* Tabs */}
+        <div className="flex items-center gap-1 border-b border-[var(--border-subtle)] px-5 pt-2.5">
+          {(
+            [
+              { id: 'file', label: 'File', icon: Upload },
+              { id: 'paste', label: 'Paste', icon: ClipboardPaste },
+              { id: 'url', label: 'URL', icon: Globe },
+            ] as const
+          ).map(({ id, label, icon: Icon }) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  setTab(id);
+                  setError(null);
+                }}
+                className={`inline-flex h-9 items-center gap-1.5 border-b-2 px-3 text-[13px] font-medium transition-colors duration-150 ${
+                  active
+                    ? 'border-[var(--accent-lamp)] text-[var(--ink-primary)]'
+                    : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]'
+                }`}
+              >
+                <Icon size={14} strokeWidth={1.75} aria-hidden="true" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Body */}
+        <div
+          data-lenis-prevent
+          className="flex-1 space-y-4 overflow-y-auto px-5 py-4"
+        >
+          {!imported ? (
+            <>
+              {tab === 'file' ? (
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDragging(true);
+                  }}
+                  onDragLeave={() => setIsDragging(false)}
+                  onDrop={handleDrop}
+                  className={`flex flex-col items-center justify-center rounded-[10px] border border-dashed px-6 py-10 text-center transition-colors duration-150 ${
+                    isDragging
+                      ? 'border-[var(--accent-lamp)] bg-[var(--accent-lamp-soft)]'
+                      : 'border-[var(--border-default)] bg-[var(--bg-inset)]'
+                  }`}
+                >
+                  <Upload
+                    size={22}
+                    strokeWidth={1.75}
+                    className="mb-3 text-[var(--accent-lamp)]"
+                    aria-hidden="true"
+                  />
+                  <p className="text-[14px] font-medium text-[var(--ink-primary)]">
+                    Drop a file here to convert on your device
+                  </p>
+                  <p className="mt-1 text-[12px] text-[var(--ink-muted)]">
+                    Supports .epub, .docx, .html, .md, and .txt
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="mt-4 h-8 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 text-[13px] font-medium text-[var(--ink-primary)] transition-colors duration-150 hover:border-[var(--border-warm)] active:scale-[0.97]"
+                  >
+                    Choose file
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".epub,.docx,.html,.htm,.md,.markdown,.txt"
+                    className="hidden"
+                    onChange={(e) => void handleFileList(e.target.files)}
+                  />
+                </div>
+              ) : null}
+
+              {tab === 'paste' ? (
+                <div className="space-y-3">
+                  <textarea
+                    value={pastePlain}
+                    onChange={(e) => {
+                      setPastePlain(e.target.value);
+                      setPasteHtml('');
+                    }}
+                    onPaste={handlePasteArea}
+                    placeholder="Paste text or HTML here"
+                    rows={8}
+                    className="w-full resize-none rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-inset)] p-3 text-[13.5px] leading-[1.55] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--border-focus)]"
+                  />
+                  <div className="flex items-center justify-between">
+                    <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
+                      {formatWordCount(countWords(pastePlain))}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleParsePaste}
+                      className="h-8 rounded-md bg-[var(--accent-lamp)] px-3.5 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
+                    >
+                      Preview import
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {tab === 'url' ? (
+                <div className="space-y-3">
+                  <p className="text-[12.5px] leading-[1.5] text-[var(--ink-secondary)]">
+                    Direct fetch works best on open articles and some fic links. Sites behind Cloudflare may require downloading the .html or .epub file first.
+                  </p>
+                  <div className="flex gap-2">
+                    <input
+                      type="url"
+                      value={urlInput}
+                      onChange={(e) => {
+                        setUrlInput(e.target.value);
+                        if (error) setError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleFetchUrl();
+                        }
+                      }}
+                      placeholder="https://archiveofourown.org/works/..."
+                      className="min-w-0 flex-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-inset)] px-3 py-2 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--border-focus)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleFetchUrl()}
+                      disabled={fetchingUrl}
+                      className="h-[38px] shrink-0 rounded-md bg-[var(--accent-lamp)] px-3.5 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] disabled:opacity-60 active:scale-[0.97]"
+                    >
+                      {fetchingUrl ? 'Fetching' : 'Fetch page'}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <div className="space-y-4">
+              {/* Editable metadata */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="import-title"
+                    className="mb-1 block text-[12px] font-medium text-[var(--ink-secondary)]"
+                  >
+                    Title
+                  </label>
+                  <input
+                    id="import-title"
+                    type="text"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-inset)] px-3 py-1.5 text-[13.5px] text-[var(--ink-primary)] outline-none focus:border-[var(--border-focus)]"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="import-author"
+                    className="mb-1 block text-[12px] font-medium text-[var(--ink-secondary)]"
+                  >
+                    Author
+                  </label>
+                  <input
+                    id="import-author"
+                    type="text"
+                    value={author}
+                    onChange={(e) => setAuthor(e.target.value)}
+                    placeholder="Optional"
+                    className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-inset)] px-3 py-1.5 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--border-focus)]"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="import-tags"
+                    className="mb-1 block text-[12px] font-medium text-[var(--ink-secondary)]"
+                  >
+                    Tags
+                  </label>
+                  <input
+                    id="import-tags"
+                    type="text"
+                    value={tagsText}
+                    onChange={(e) => setTagsText(e.target.value)}
+                    placeholder="fiction, essay"
+                    className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-inset)] px-3 py-1.5 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--border-focus)]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5">
+                  <span className="mr-1 text-[12px] font-medium text-[var(--ink-secondary)]">
+                    Cover
+                  </span>
+                  {COVER_ACCENTS.map((accent) => (
+                    <button
+                      key={accent}
+                      type="button"
+                      onClick={() => setCoverAccent(accent)}
+                      aria-label={COVER_ACCENT_HEX[accent].label}
+                      title={COVER_ACCENT_HEX[accent].label}
+                      style={{ backgroundColor: COVER_ACCENT_HEX[accent].body }}
+                      className={`h-5 w-5 rounded border transition-transform duration-150 ${
+                        coverAccent === accent
+                          ? 'scale-110 border-[var(--accent-lamp)]'
+                          : 'border-[rgba(255,255,255,0.14)]'
+                      }`}
+                    />
+                  ))}
+                </div>
+
+                <div className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
+                  {imported.chapters.length === 1
+                    ? '1 chapter'
+                    : `${imported.chapters.length} chapters`}{' '}
+                  · {formatWordCount(imported.totalWordCount)}
+                </div>
+              </div>
+
+              {/* Optional pre-save Tidy controls */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
+                <div className="flex items-center gap-2 text-[12.5px] text-[var(--ink-secondary)]">
+                  <span
+                    className={`text-[var(--accent-lamp)] ${
+                      tidying ? 'animate-pulse' : ''
+                    }`}
+                    aria-hidden="true"
+                  >
+                    ✦
+                  </span>
+                  <span>
+                    {tidying
+                      ? 'Tidying Markdown'
+                      : tidiedPreview !== null
+                        ? 'Preview ready for Chapter 1'
+                        : tidyAccepted
+                          ? 'Chapter 1 tidied. Raw import kept.'
+                          : 'Optional formatting cleanup before saving'}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {tidying ? (
+                    <button
+                      type="button"
+                      onClick={handleStopTidy}
+                      className="h-7 rounded border border-[var(--border-default)] px-2.5 text-[12px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-elevated)]"
+                    >
+                      Stop
+                    </button>
+                  ) : tidiedPreview !== null ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setTidiedPreview(null)}
+                        className="h-7 rounded border border-[var(--border-default)] px-2.5 text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      >
+                        Keep original
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleAcceptTidy}
+                        className="h-7 rounded bg-[var(--accent-lamp)] px-2.5 text-[12px] font-semibold text-[var(--ink-on-lamp)] hover:bg-[var(--accent-lamp-hover)]"
+                      >
+                        Accept tidied
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleStartTidy()}
+                      className="h-7 rounded border border-[var(--border-default)] px-2.5 text-[12px] font-medium text-[var(--ink-primary)] hover:border-[var(--border-warm)]"
+                    >
+                      Tidy Markdown
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Scrollable sanitized preview */}
+              <div
+                data-lenis-prevent
+                className="max-h-[200px] overflow-y-auto rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-4"
+              >
+                <p className="mb-2 font-mono text-[11px] text-[var(--ink-muted)]">
+                  {imported.chapters[0]?.title}
+                </p>
+                <div
+                  className="prose-preview font-serif text-[14px] leading-[1.6] text-[var(--ink-secondary)] [&_h1]:mb-2 [&_h1]:text-[16px] [&_h1]:font-semibold [&_h1]:text-[var(--ink-primary)] [&_h2]:mt-3 [&_h2]:mb-1.5 [&_h2]:text-[15px] [&_h2]:font-semibold [&_h2]:text-[var(--ink-primary)] [&_p]:mb-2.5 [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--border-warm)] [&_blockquote]:pl-3 [&_blockquote]:italic"
+                  dangerouslySetInnerHTML={{ __html: previewHtml }}
+                />
+              </div>
+            </div>
+          )}
+
+          {error ? (
+            <p className="rounded-md border border-[rgba(232,131,131,0.3)] bg-[var(--state-danger-bg)] px-3 py-2 text-[12.5px] text-[var(--state-danger)]">
+              {error}
+            </p>
+          ) : null}
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-5 py-3">
+          {imported ? (
+            <button
+              type="button"
+              onClick={() => {
+                tidyAbortRef.current?.abort();
+                setTidying(false);
+                setTidiedPreview(null);
+                setImported(null);
+                setError(null);
+              }}
+              className="h-8 rounded-md px-2.5 text-[13px] font-medium text-[var(--ink-muted)] transition-colors duration-150 hover:text-[var(--ink-primary)]"
+            >
+              Choose another
+            </button>
+          ) : (
+            <span className="text-[12px] text-[var(--ink-muted)]">
+              Offline-ready conversion
+            </span>
+          )}
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-8 rounded-md border border-[var(--border-default)] px-3 text-[13px] font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
+            >
+              Cancel
+            </button>
+            {imported ? (
+              <button
+                type="button"
+                onClick={() => void handleSave()}
+                disabled={tidying}
+                className="h-8 rounded-md bg-[var(--accent-lamp)] px-3.5 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] disabled:opacity-60 active:scale-[0.97]"
+              >
+                Save to library
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

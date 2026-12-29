@@ -1,0 +1,584 @@
+'use client';
+
+import {
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  rectSortingStrategy,
+  sortableKeyboardCoordinates,
+} from '@dnd-kit/sortable';
+import { useLiveQuery } from 'dexie-react-hooks';
+import {
+  Fish,
+  MessageSquare,
+  Plus,
+  Search,
+  Settings,
+  Upload,
+} from 'lucide-react';
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { CartridgeCard } from '@/components/desk/CartridgeCard';
+import { GlanceStrip } from '@/components/desk/GlanceStrip';
+import {
+  PinFormPopover,
+  type PinFormValues,
+} from '@/components/desk/PinFormPopover';
+import { ReferenceFolderCard } from '@/components/desk/ReferenceFolderCard';
+import {
+  SORT_ORDER_GAP,
+  computeReorderUpdates,
+  copyTextToClipboard,
+  todayLocalIso,
+  visualTypeForCategory,
+} from '@/components/desk/pin-utils';
+import { useWorkspaceOverlays } from '@/components/shell/WorkspaceOverlayContext';
+import {
+  AppContextMenu,
+  type ContextMenuEntry,
+} from '@/components/ui/ContextMenu';
+import { db } from '@/lib/db/dexie';
+import {
+  mutateLocal,
+  restoreLocal,
+  softDeleteLocal,
+} from '@/lib/db/mutations';
+import { formatShortcut, useHotkey, useIsMac } from '@/lib/hooks/use-hotkey';
+import { useToast } from '@/lib/hooks/use-toast';
+import { workspaceBus } from '@/lib/mochi/events';
+import { isSafeHttpUrl } from '@/lib/sync/schemas';
+import type { PinCategory, PinnedSite } from '@/lib/types';
+
+type DeskFilter = 'all' | 'academic' | 'daily';
+
+const FILTER_OPTIONS: Array<{ id: DeskFilter; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'academic', label: 'Academic' },
+  { id: 'daily', label: 'Daily' },
+];
+
+export function DeskCanvas() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const isMac = useIsMac();
+  const { toast, undoToast } = useToast();
+  const { openCommandPalette } = useWorkspaceOverlays();
+
+  const [todayIso, setTodayIso] = useState(() => todayLocalIso());
+  const [deskFilter, setDeskFilter] = useState<DeskFilter>('all');
+  const [formOpen, setFormOpen] = useState(false);
+  const [formInitialCategory, setFormInitialCategory] =
+    useState<PinCategory>('dle');
+  const [editingPin, setEditingPin] = useState<PinnedSite | null>(null);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+    }),
+  );
+
+  // Keep local calendar date fresh across midnight and tab resumes.
+  useEffect(() => {
+    const syncDate = () => {
+      const next = todayLocalIso();
+      setTodayIso((prev) => (prev === next ? prev : next));
+    };
+    const interval = setInterval(syncDate, 60_000);
+    document.addEventListener('visibilitychange', syncDate);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', syncDate);
+    };
+  }, []);
+
+  const pinParamOpen = searchParams.get('pin') === '1';
+  const isFormOpen = formOpen || pinParamOpen;
+  const activeEditingPin = pinParamOpen ? null : editingPin;
+  const activeInitialCategory = pinParamOpen ? 'dle' : formInitialCategory;
+
+  const closeForm = useCallback(() => {
+    setFormOpen(false);
+    if (pinParamOpen) {
+      router.replace('/', { scroll: false });
+    }
+  }, [pinParamOpen, router]);
+
+  const allPins = useLiveQuery(
+    () =>
+      db.pins
+        .orderBy('sortOrder')
+        .filter((pin) => pin.deletedAt === null)
+        .toArray(),
+    [],
+    [],
+  );
+
+  const gamePins = useMemo(
+    () => allPins.filter((pin) => pin.category === 'dle'),
+    [allPins],
+  );
+
+  const deskPins = useMemo(
+    () => allPins.filter((pin) => pin.category !== 'dle'),
+    [allPins],
+  );
+
+  const visibleDeskPins = useMemo(() => {
+    if (deskFilter === 'academic') {
+      return deskPins.filter((pin) => pin.category === 'academic');
+    }
+    if (deskFilter === 'daily') {
+      return deskPins.filter(
+        (pin) => pin.category === 'daily' || pin.category === 'other',
+      );
+    }
+    return deskPins;
+  }, [deskPins, deskFilter]);
+
+  const playedTodayCount = useMemo(
+    () => gamePins.filter((pin) => pin.playedDate === todayIso).length,
+    [gamePins, todayIso],
+  );
+
+  const openAddForm = useCallback((initialCategory: PinCategory = 'dle') => {
+    setEditingPin(null);
+    setFormInitialCategory(initialCategory);
+    setFormOpen(true);
+  }, []);
+
+  const openEditForm = useCallback((pin: PinnedSite) => {
+    setEditingPin(pin);
+    setFormInitialCategory(pin.category);
+    setFormOpen(true);
+  }, []);
+
+  useHotkey('n', () => openAddForm('dle'), { enabled: !isFormOpen });
+  useHotkey('alt+n', () => openAddForm('dle'), {
+    enabled: !isFormOpen,
+    allowInInput: true,
+  });
+
+  const handleOpenPin = useCallback((pin: PinnedSite) => {
+    if (!isSafeHttpUrl(pin.url)) return;
+    window.open(pin.url, '_blank', 'noopener,noreferrer');
+    void mutateLocal('pins', pin.id, (prev, now) => {
+      if (!prev) {
+        return { ...pin, lastVisitedAt: now, updatedAt: now };
+      }
+      return { ...prev, lastVisitedAt: now, updatedAt: now };
+    });
+  }, []);
+
+  const handleTogglePlayed = useCallback(
+    (pin: PinnedSite) => {
+      const today = todayLocalIso();
+      void mutateLocal('pins', pin.id, (prev, now) => {
+        const base = prev ?? pin;
+        const nextPlayedDate = base.playedDate === today ? null : today;
+        return { ...base, playedDate: nextPlayedDate, updatedAt: now };
+      });
+    },
+    [],
+  );
+
+  const handleCopyLink = useCallback(
+    async (pin: PinnedSite) => {
+      const ok = await copyTextToClipboard(pin.url);
+      if (ok) {
+        toast({ message: `Copied link for "${pin.title}".`, durationMs: 3000 });
+      } else {
+        toast({
+          message: 'Could not copy link to clipboard.',
+          tone: 'warn',
+          durationMs: 3500,
+        });
+      }
+    },
+    [toast],
+  );
+
+  const handleMoveToCategory = useCallback(
+    (pin: PinnedSite, targetCategory: PinCategory) => {
+      if (pin.category === targetCategory) return;
+      const targetVisual = visualTypeForCategory(targetCategory);
+      const targetPool = targetCategory === 'dle' ? gamePins : deskPins;
+      const maxSort = targetPool.reduce(
+        (max, item) => Math.max(max, item.sortOrder),
+        0,
+      );
+
+      void mutateLocal('pins', pin.id, (prev, now) => {
+        const base = prev ?? pin;
+        return {
+          ...base,
+          category: targetCategory,
+          visualType: targetVisual,
+          sortOrder: maxSort + SORT_ORDER_GAP,
+          updatedAt: now,
+        };
+      });
+    },
+    [gamePins, deskPins],
+  );
+
+  const handleDeletePin = useCallback(
+    (pin: PinnedSite) => {
+      void softDeleteLocal('pins', pin.id);
+      undoToast(`Removed "${pin.title}".`, () => {
+        void restoreLocal('pins', pin.id);
+      });
+    },
+    [undoToast],
+  );
+
+  const handleFormSubmit = useCallback(
+    (values: PinFormValues, currentEditing: PinnedSite | null) => {
+      const visualType = visualTypeForCategory(values.category);
+
+      if (currentEditing) {
+        const categoryChanged =
+          (currentEditing.category === 'dle') !== (values.category === 'dle');
+        const targetPool = values.category === 'dle' ? gamePins : deskPins;
+        const nextSortOrder = categoryChanged
+          ? targetPool.reduce((max, item) => Math.max(max, item.sortOrder), 0) +
+            SORT_ORDER_GAP
+          : currentEditing.sortOrder;
+
+        void mutateLocal('pins', currentEditing.id, (prev, now) => {
+          const base = prev ?? currentEditing;
+          return {
+            ...base,
+            title: values.title,
+            url: values.url,
+            category: values.category,
+            visualType,
+            accentColor: values.accentColor,
+            description: values.description,
+            sortOrder: nextSortOrder,
+            updatedAt: now,
+          };
+        });
+        return;
+      }
+
+      const targetPool = values.category === 'dle' ? gamePins : deskPins;
+      const maxSort = targetPool.reduce(
+        (max, item) => Math.max(max, item.sortOrder),
+        0,
+      );
+      const id = crypto.randomUUID();
+
+      void mutateLocal('pins', id, (_prev, now) => ({
+        id,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+        title: values.title,
+        url: values.url,
+        category: values.category,
+        visualType,
+        accentColor: values.accentColor,
+        iconUrl: null,
+        description: values.description,
+        sortOrder: maxSort + SORT_ORDER_GAP,
+        playedDate: null,
+        lastVisitedAt: null,
+      }));
+    },
+    [gamePins, deskPins],
+  );
+
+  const applyReorderUpdates = useCallback(
+    (updates: Array<{ id: string; sortOrder: number }>) => {
+      for (const update of updates) {
+        void mutateLocal('pins', update.id, (prev, now) => {
+          if (!prev) {
+            throw new Error(`Pin ${update.id} missing during reorder`);
+          }
+          return { ...prev, sortOrder: update.sortOrder, updatedAt: now };
+        });
+      }
+    },
+    [],
+  );
+
+  const handleGamesDragEnd = useCallback(
+    (event: DragEndEvent) => {
+      const { active, over } = event;
+      if (!over || active.id === over.id) return;
+      const fromIndex = gamePins.findIndex((pin) => pin.id === active.id);
+      const toIndex = gamePins.findIndex((pin) => pin.id === over.id);
+      applyReorderUpdates(computeReorderUpdates(gamePins, fromIndex, toIndex));
+    },
+    [gamePins, applyReorderUpdates],
+  );
+
+  const handleDeskDragEnd = useCallback(
+    (event: DragEndEvent) => {
+      const { active, over } = event;
+      if (!over || active.id === over.id) return;
+      const fromIndex = deskPins.findIndex((pin) => pin.id === active.id);
+      const toIndex = deskPins.findIndex((pin) => pin.id === over.id);
+      applyReorderUpdates(computeReorderUpdates(deskPins, fromIndex, toIndex));
+    },
+    [deskPins, applyReorderUpdates],
+  );
+
+  const canvasMenuEntries: ContextMenuEntry[] = useMemo(
+    () => [
+      {
+        kind: 'item',
+        id: 'pin-website',
+        label: 'Pin website',
+        icon: Plus,
+        shortcut: formatShortcut('alt+c', isMac),
+        onSelect: () => openAddForm('dle'),
+      },
+      {
+        kind: 'item',
+        id: 'open-palette',
+        label: 'Open command palette',
+        icon: Search,
+        shortcut: formatShortcut('mod+k', isMac),
+        onSelect: openCommandPalette,
+      },
+      {
+        kind: 'item',
+        id: 'open-mochi',
+        label: 'Open Mochi chat',
+        icon: MessageSquare,
+        shortcut: formatShortcut('mod+j', isMac),
+        onSelect: () => {
+          workspaceBus.emit('mochi:toggle-chat', {
+            open: true,
+            source: 'context-menu',
+          });
+        },
+      },
+      { kind: 'separator', id: 'sep-1' },
+      {
+        kind: 'item',
+        id: 'drop-treat',
+        label: 'Drop treat for Mochi',
+        icon: Fish,
+        onSelect: () => {
+          workspaceBus.emit('mochi:feed-treat', { source: 'canvas-menu' });
+        },
+      },
+      {
+        kind: 'item',
+        id: 'settings',
+        label: 'Desk settings',
+        icon: Settings,
+        shortcut: formatShortcut('mod+,', isMac),
+        onSelect: () => router.push('/settings'),
+      },
+    ],
+    [isMac, openAddForm, openCommandPalette, router],
+  );
+
+  return (
+    <AppContextMenu
+      ignoreEditableAndProse
+      entries={canvasMenuEntries}
+      className="min-h-[calc(100dvh-var(--utility-height)-var(--ledge-height)-24px)]"
+    >
+      <div className="space-y-7">
+        {/* Header Row */}
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="font-serif text-[24px] leading-[1.25] font-medium tracking-[-0.018em] text-[var(--ink-primary)]">
+            Study desk
+          </h1>
+
+          <div className="flex items-center gap-2">
+            <Link
+              href="/library?import=1"
+              className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[13px] font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
+            >
+              <Upload size={14} strokeWidth={1.75} aria-hidden="true" />
+              <span>Import file</span>
+            </Link>
+
+            <button
+              type="button"
+              onClick={() => openAddForm('dle')}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[7px] bg-[var(--accent-lamp)] px-3 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
+            >
+              <Plus size={15} strokeWidth={2} aria-hidden="true" />
+              <span>Pin site</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Quiet 1-row Glance Strip (collapses when empty) */}
+        <GlanceStrip />
+
+        {/* Section A: DAILY GAMES (Cartridges) */}
+        <section aria-labelledby="daily-games-heading" className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-baseline gap-2.5">
+              <h2
+                id="daily-games-heading"
+                className="text-[11px] leading-[1.2] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase"
+              >
+                DAILY GAMES
+              </h2>
+              <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
+                {gamePins.length} · {playedTodayCount} played today
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => openAddForm('dle')}
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[12.5px] font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
+            >
+              <Plus size={13} strokeWidth={2} aria-hidden="true" />
+              <span>Add</span>
+            </button>
+          </div>
+
+          {gamePins.length === 0 ? (
+            <p className="rounded-[10px] border border-dashed border-[var(--border-default)] bg-[var(--bg-inset)] px-4 py-6 text-[13.5px] text-[var(--ink-secondary)]">
+              No daily games pinned yet. Add a link to place a cartridge on your desk.
+            </p>
+          ) : (
+            <DndContext
+              sensors={sensors}
+              collisionDetection={closestCenter}
+              onDragEnd={handleGamesDragEnd}
+            >
+              <SortableContext
+                items={gamePins.map((pin) => pin.id)}
+                strategy={rectSortingStrategy}
+              >
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(168px,1fr))] gap-[14px]">
+                  {gamePins.map((pin) => (
+                    <CartridgeCard
+                      key={pin.id}
+                      pin={pin}
+                      todayIso={todayIso}
+                      onOpen={handleOpenPin}
+                      onTogglePlayed={handleTogglePlayed}
+                      onEdit={openEditForm}
+                      onCopyLink={handleCopyLink}
+                      onMoveToDailyDesk={(target) =>
+                        handleMoveToCategory(target, 'daily')
+                      }
+                      onDelete={handleDeletePin}
+                    />
+                  ))}
+                </div>
+              </SortableContext>
+            </DndContext>
+          )}
+        </section>
+
+        {/* Section B: ACADEMIC & DAILY DESK (Reference Folders) */}
+        <section aria-labelledby="daily-desk-heading" className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-baseline gap-2.5">
+              <h2
+                id="daily-desk-heading"
+                className="text-[11px] leading-[1.2] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase"
+              >
+                ACADEMIC &amp; DAILY DESK
+              </h2>
+              <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
+                {visibleDeskPins.length}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div
+                role="group"
+                aria-label="Filter desk sites"
+                className="flex items-center gap-1 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5"
+              >
+                {FILTER_OPTIONS.map((option) => {
+                  const active = deskFilter === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setDeskFilter(option.id)}
+                      className={`h-6 cursor-pointer rounded-[5px] px-2.5 text-[12px] font-medium transition-colors duration-150 active:scale-[0.97] ${
+                        active
+                          ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)]'
+                          : 'text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]'
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  openAddForm(deskFilter === 'daily' ? 'daily' : 'academic')
+                }
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[12.5px] font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
+              >
+                <Plus size={13} strokeWidth={2} aria-hidden="true" />
+                <span>Add</span>
+              </button>
+            </div>
+          </div>
+
+          {visibleDeskPins.length === 0 ? (
+            <p className="rounded-[10px] border border-dashed border-[var(--border-default)] bg-[var(--bg-inset)] px-4 py-6 text-[13.5px] text-[var(--ink-secondary)]">
+              {deskFilter === 'all'
+                ? 'No sites pinned yet. Add an academic portal or daily link to place a folder on your desk.'
+                : 'No sites match this filter.'}
+            </p>
+          ) : (
+            <DndContext
+              sensors={sensors}
+              collisionDetection={closestCenter}
+              onDragEnd={handleDeskDragEnd}
+            >
+              <SortableContext
+                items={visibleDeskPins.map((pin) => pin.id)}
+                strategy={rectSortingStrategy}
+              >
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(188px,1fr))] gap-[14px]">
+                  {visibleDeskPins.map((pin) => (
+                    <ReferenceFolderCard
+                      key={pin.id}
+                      pin={pin}
+                      onOpen={handleOpenPin}
+                      onCopyLink={handleCopyLink}
+                      onEdit={openEditForm}
+                      onMoveTo={handleMoveToCategory}
+                      onDelete={handleDeletePin}
+                    />
+                  ))}
+                </div>
+              </SortableContext>
+            </DndContext>
+          )}
+        </section>
+      </div>
+
+      <PinFormPopover
+        open={isFormOpen}
+        editingPin={activeEditingPin}
+        initialCategory={activeInitialCategory}
+        onClose={closeForm}
+        onSubmit={handleFormSubmit}
+      />
+    </AppContextMenu>
+  );
+}

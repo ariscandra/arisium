@@ -1,0 +1,134 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { Copy, FilePlus2, Sparkles } from 'lucide-react';
+
+export interface SelectionPopoverProps {
+  containerRef: React.RefObject<HTMLElement | null>;
+  onAskMochi: (quote: string) => void;
+  onCopyQuote: (quote: string) => void;
+  onAddToNotes: (quote: string) => void;
+}
+
+interface PopoverState {
+  quote: string;
+  top: number;
+  left: number;
+}
+
+export function SelectionPopover({
+  containerRef,
+  onAskMochi,
+  onCopyQuote,
+  onAddToNotes,
+}: SelectionPopoverProps) {
+  const [state, setState] = useState<PopoverState | null>(null);
+
+  useEffect(() => {
+    const updateSelection = () => {
+      const container = containerRef.current;
+      const sel = window.getSelection();
+      if (!container || !sel || sel.isCollapsed || sel.rangeCount === 0) {
+        setState(null);
+        return;
+      }
+
+      const text = sel.toString().trim();
+      if (text.length < 10) {
+        setState(null);
+        return;
+      }
+
+      const range = sel.getRangeAt(0);
+      if (!container.contains(range.commonAncestorContainer)) {
+        setState(null);
+        return;
+      }
+
+      const rect = range.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        setState(null);
+        return;
+      }
+
+      const left = Math.max(
+        140,
+        Math.min(window.innerWidth - 140, rect.left + rect.width / 2),
+      );
+      const top = Math.max(52, rect.top - 10);
+      setState({ quote: text, top, left });
+    };
+
+    const onMouseUp = () => setTimeout(updateSelection, 10);
+    const onKeyUp = () => setTimeout(updateSelection, 10);
+    const onScroll = () => setState(null);
+
+    document.addEventListener('mouseup', onMouseUp);
+    document.addEventListener('keyup', onKeyUp);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      document.removeEventListener('mouseup', onMouseUp);
+      document.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('scroll', onScroll);
+    };
+  }, [containerRef]);
+
+  if (!state) return null;
+
+  const clearSelection = () => {
+    window.getSelection()?.removeAllRanges();
+    setState(null);
+  };
+
+  return (
+    <div
+      role="toolbar"
+      aria-label="Quote actions"
+      style={{
+        top: `${state.top}px`,
+        left: `${state.left}px`,
+        transform: 'translate(-50%, -100%)',
+      }}
+      className="popover fixed z-[var(--z-popover)] inline-flex h-[32px] items-center gap-0.5 rounded-[8px] border border-[var(--border-default)] bg-[rgba(36,43,59,0.96)] px-1 shadow-[0_10px_28px_rgba(4,7,13,0.6)] backdrop-blur-md"
+    >
+      <button
+        type="button"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          onAskMochi(state.quote);
+          clearSelection();
+        }}
+        className="inline-flex h-6 items-center gap-1.5 rounded px-2 text-[12px] font-medium text-[var(--accent-lamp)] transition-colors duration-100 hover:bg-[var(--accent-lamp-soft)]"
+      >
+        <Sparkles size={12} strokeWidth={1.75} aria-hidden="true" />
+        <span>Ask Mochi</span>
+      </button>
+      <span className="h-3.5 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+      <button
+        type="button"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          onCopyQuote(state.quote);
+          clearSelection();
+        }}
+        className="inline-flex h-6 items-center gap-1.5 rounded px-2 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors duration-100 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+      >
+        <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
+        <span>Copy quote</span>
+      </button>
+      <span className="h-3.5 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+      <button
+        type="button"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          onAddToNotes(state.quote);
+          clearSelection();
+        }}
+        className="inline-flex h-6 items-center gap-1.5 rounded px-2 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors duration-100 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+      >
+        <FilePlus2 size={12} strokeWidth={1.75} aria-hidden="true" />
+        <span>Add to notes</span>
+      </button>
+    </div>
+  );
+}

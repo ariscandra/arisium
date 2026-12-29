@@ -1,0 +1,681 @@
+'use client';
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { EditorContent, useEditor, type Editor } from '@tiptap/react';
+import { BubbleMenu } from '@tiptap/react/menus';
+import StarterKit from '@tiptap/starter-kit';
+import Link from '@tiptap/extension-link';
+import Placeholder from '@tiptap/extension-placeholder';
+import {
+  Table,
+  TableCell,
+  TableHeader,
+  TableRow,
+} from '@tiptap/extension-table';
+import TaskItem from '@tiptap/extension-task-item';
+import TaskList from '@tiptap/extension-task-list';
+import { Markdown } from '@tiptap/markdown';
+import {
+  Bold,
+  CheckSquare,
+  Code,
+  Italic,
+  Link2,
+  Sparkles,
+} from 'lucide-react';
+import { FormattingToolbar } from '@/components/notes/FormattingToolbar';
+import {
+  SlashCommandMenu,
+  buildSlashCommands,
+  type SlashCommandItem,
+} from '@/components/notes/SlashCommandMenu';
+import { validateSafeHttpUrl } from '@/components/notes/note-utils';
+
+export type EditorMode = 'write' | 'source' | 'read';
+
+export interface TiptapMarkdownEditorProps {
+  value: string;
+  onChange: (markdown: string) => void;
+  mode: EditorMode;
+  measurePx?: number;
+  placeholder?: string;
+  onSelectionChange?: (selectedText: string) => void;
+  onAskMochi?: (selectedText: string) => void;
+  onCreateTask?: (selectedText: string) => void;
+  onSlashTidy?: () => void;
+  onSlashBrainstorm?: () => void;
+  onBlur?: () => void;
+  showToolbar?: boolean;
+  editorRefCallback?: (flush: () => string) => void;
+  focusTrigger?: number;
+  className?: string;
+}
+
+interface SlashState {
+  open: boolean;
+  query: string;
+  from: number;
+  to: number;
+  top: number;
+  left: number;
+  selectedIndex: number;
+}
+
+const INITIAL_SLASH_STATE: SlashState = {
+  open: false,
+  query: '',
+  from: 0,
+  to: 0,
+  top: 0,
+  left: 0,
+  selectedIndex: 0,
+};
+
+const PROSEMIRROR_CLASS = [
+  'tiptap-note-body ProseMirror min-h-[340px] w-full outline-none',
+  'text-[16px] leading-[1.62] text-[var(--ink-primary)]',
+  '[&_p]:mb-[1.05rem] [&_p.is-editor-empty:first-child]:before:pointer-events-none [&_p.is-editor-empty:first-child]:before:float-left [&_p.is-editor-empty:first-child]:before:h-0 [&_p.is-editor-empty:first-child]:before:text-[var(--ink-muted)] [&_p.is-editor-empty:first-child]:before:content-[attr(data-placeholder)]',
+  '[&_h1]:mt-6 [&_h1]:mb-3 [&_h1]:font-serif [&_h1]:text-[28px] [&_h1]:leading-[1.22] [&_h1]:font-semibold [&_h1]:tracking-[-0.022em] [&_h1]:text-[var(--ink-primary)]',
+  '[&_h2]:mt-[1.6em] [&_h2]:mb-2 [&_h2]:font-serif [&_h2]:text-[22px] [&_h2]:leading-[1.3] [&_h2]:font-semibold [&_h2]:tracking-[-0.015em] [&_h2]:text-[var(--ink-primary)]',
+  '[&_h3]:mt-5 [&_h3]:mb-2 [&_h3]:font-serif [&_h3]:text-[18.4px] [&_h3]:leading-[1.35] [&_h3]:font-medium [&_h3]:tracking-[-0.01em] [&_h3]:text-[var(--ink-primary)]',
+  '[&_a]:text-[var(--accent-lamp)] [&_a]:underline [&_a]:decoration-[rgba(239,184,104,0.45)] [&_a]:underline-offset-2 [&_a:hover]:decoration-[var(--accent-lamp)]',
+  '[&_strong]:font-semibold [&_strong]:text-[var(--ink-primary)]',
+  '[&_em]:italic',
+  '[&_s]:text-[var(--ink-muted)] [&_s]:line-through',
+  '[&_code]:rounded-[4px] [&_code]:border [&_code]:border-[var(--border-subtle)] [&_code]:bg-[var(--bg-inset)] [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.875em] [&_code]:text-[var(--accent-lamp)]',
+  '[&_pre]:my-4 [&_pre]:overflow-x-auto [&_pre]:rounded-[8px] [&_pre]:border [&_pre]:border-[var(--border-subtle)] [&_pre]:bg-[var(--bg-inset)] [&_pre]:p-4 [&_pre]:font-mono [&_pre]:text-[13.5px] [&_pre]:leading-[1.6] [&_pre]:text-[var(--ink-primary)] [&_pre_code]:border-0 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:text-[inherit]',
+  '[&_blockquote]:my-4 [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--border-warm)] [&_blockquote]:pl-4 [&_blockquote]:text-[var(--ink-secondary)] [&_blockquote]:italic',
+  '[&_hr]:my-6 [&_hr]:border-0 [&_hr]:border-t [&_hr]:border-[var(--border-subtle)]',
+  '[&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-6 [&_ul_li]:mb-1.5',
+  '[&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_ol_li]:mb-1.5',
+  '[&_ul[data-type="taskList"]]:my-3 [&_ul[data-type="taskList"]]:list-none [&_ul[data-type="taskList"]]:pl-1',
+  '[&_ul[data-type="taskList"]_li]:mb-2 [&_ul[data-type="taskList"]_li]:flex [&_ul[data-type="taskList"]_li]:items-start [&_ul[data-type="taskList"]_li]:gap-2.5',
+  '[&_ul[data-type="taskList"]_li>label]:mt-[3px] [&_ul[data-type="taskList"]_li>label]:flex [&_ul[data-type="taskList"]_li>label]:shrink-0 [&_ul[data-type="taskList"]_li>label]:items-center',
+  '[&_ul[data-type="taskList"]_li>label>input[type="checkbox"]]:h-[15px] [&_ul[data-type="taskList"]_li>label>input[type="checkbox"]]:w-[15px] [&_ul[data-type="taskList"]_li>label>input[type="checkbox"]]:cursor-pointer [&_ul[data-type="taskList"]_li>label>input[type="checkbox"]]:accent-[var(--accent-lamp)]',
+  '[&_ul[data-type="taskList"]_li>div]:min-w-0 [&_ul[data-type="taskList"]_li>div]:flex-1 [&_ul[data-type="taskList"]_li>div>p]:mb-0',
+  '[&_ul[data-type="taskList"]_li[data-checked="true"]>div]:text-[var(--ink-muted)] [&_ul[data-type="taskList"]_li[data-checked="true"]>div]:line-through',
+  '[&_table]:my-4 [&_table]:w-full [&_table]:border-collapse [&_table]:overflow-hidden [&_table]:rounded-[6px] [&_table]:border [&_table]:border-[var(--border-default)] [&_table]:text-[14px]',
+  '[&_th]:border [&_th]:border-[var(--border-default)] [&_th]:bg-[var(--bg-inset)] [&_th]:px-3 [&_th]:py-2 [&_th]:text-left [&_th]:font-semibold [&_th]:text-[var(--ink-primary)]',
+  '[&_td]:border [&_td]:border-[var(--border-subtle)] [&_td]:px-3 [&_td]:py-2 [&_td]:align-top [&_td]:text-[var(--ink-secondary)]',
+].join(' ');
+
+export function TiptapMarkdownEditor({
+  value,
+  onChange,
+  mode,
+  measurePx = 680,
+  placeholder = 'Write Markdown or type / for commands',
+  onSelectionChange,
+  onAskMochi,
+  onCreateTask,
+  onSlashTidy,
+  onSlashBrainstorm,
+  onBlur,
+  showToolbar = true,
+  editorRefCallback,
+  focusTrigger = 0,
+  className = '',
+}: TiptapMarkdownEditorProps) {
+  const [bubbleLinkOpen, setBubbleLinkOpen] = useState(false);
+  const [bubbleLinkUrl, setBubbleLinkUrl] = useState('');
+  const [slash, setSlash] = useState<SlashState>(INITIAL_SLASH_STATE);
+
+  const modeRef = useRef<EditorMode>(mode);
+  const prevModeRef = useRef<EditorMode>(mode);
+  const lastEmittedRef = useRef<string>(value);
+  const latestValueRef = useRef<string>(value);
+  const openLinkFnRef = useRef<(() => void) | null>(null);
+  const onChangeRef = useRef(onChange);
+  const onSelectionChangeRef = useRef(onSelectionChange);
+  const onSlashTidyRef = useRef(onSlashTidy);
+  const onSlashBrainstormRef = useRef(onSlashBrainstorm);
+  const slashRef = useRef(slash);
+  const slashItemsRef = useRef<SlashCommandItem[]>([]);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const prevFocusTriggerRef = useRef(focusTrigger);
+
+  useEffect(() => {
+    onChangeRef.current = onChange;
+    onSelectionChangeRef.current = onSelectionChange;
+    onSlashTidyRef.current = onSlashTidy;
+    onSlashBrainstormRef.current = onSlashBrainstorm;
+    slashRef.current = slash;
+    modeRef.current = mode;
+    latestValueRef.current = value;
+  });
+
+  const allSlashItems = useMemo(
+    () =>
+      buildSlashCommands({
+        includeTidy: Boolean(onSlashTidy),
+        includeBrainstorm: Boolean(onSlashBrainstorm),
+      }),
+    [onSlashTidy, onSlashBrainstorm],
+  );
+
+  const filteredSlashItems = useMemo(() => {
+    const q = slash.query.trim().toLowerCase();
+    if (!q) return allSlashItems;
+    return allSlashItems.filter(
+      (item) =>
+        item.label.toLowerCase().includes(q) ||
+        item.keywords.some((kw) => kw.includes(q)),
+    );
+  }, [allSlashItems, slash.query]);
+
+  useEffect(() => {
+    slashItemsRef.current = filteredSlashItems;
+  }, [filteredSlashItems]);
+
+  const extensions = useMemo(
+    () => [
+      StarterKit.configure({
+        link: false,
+      }),
+      Link.configure({
+        openOnClick: false,
+        autolink: true,
+        validate: (href) => /^https?:\/\//i.test(href),
+      }),
+      TaskList,
+      TaskItem.configure({
+        nested: true,
+      }),
+      Table.configure({
+        resizable: false,
+      }),
+      TableRow,
+      TableCell,
+      TableHeader,
+      Placeholder.configure({
+        placeholder,
+      }),
+      Markdown,
+    ],
+    [placeholder],
+  );
+
+  const runSlashItem = useCallback(
+    (
+      item: SlashCommandItem,
+      activeEditor: Editor | null,
+      fromPos: number,
+      toPos: number,
+    ) => {
+      if (!activeEditor) return;
+      activeEditor
+        .chain()
+        .focus()
+        .deleteRange({ from: fromPos, to: toPos })
+        .run();
+
+      switch (item.id) {
+        case 'h1':
+          activeEditor.chain().focus().toggleHeading({ level: 1 }).run();
+          break;
+        case 'h2':
+          activeEditor.chain().focus().toggleHeading({ level: 2 }).run();
+          break;
+        case 'h3':
+          activeEditor.chain().focus().toggleHeading({ level: 3 }).run();
+          break;
+        case 'checklist':
+          activeEditor.chain().focus().toggleTaskList().run();
+          break;
+        case 'callout':
+          activeEditor.chain().focus().toggleBlockquote().run();
+          break;
+        case 'code':
+          activeEditor.chain().focus().toggleCodeBlock().run();
+          break;
+        case 'table':
+          activeEditor
+            .chain()
+            .focus()
+            .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
+            .run();
+          break;
+        case 'divider':
+          activeEditor.chain().focus().setHorizontalRule().run();
+          break;
+        case 'tidy':
+          onSlashTidyRef.current?.();
+          break;
+        case 'brainstorm':
+          onSlashBrainstormRef.current?.();
+          break;
+      }
+
+      setSlash(INITIAL_SLASH_STATE);
+    },
+    [],
+  );
+
+  const editor = useEditor({
+    extensions,
+    content: value,
+    contentType: 'markdown',
+    immediatelyRender: false,
+    editable: mode === 'write',
+    editorProps: {
+      attributes: {
+        class: PROSEMIRROR_CLASS,
+        spellcheck: 'true',
+      },
+      handleKeyDown: (_view, event) => {
+        // Intercept Mod+Shift+K for inline link popover (avoids stealing Mod+K command palette).
+        if (
+          (event.metaKey || event.ctrlKey) &&
+          event.shiftKey &&
+          !event.altKey &&
+          event.key.toLowerCase() === 'k'
+        ) {
+          event.preventDefault();
+          openLinkFnRef.current?.();
+          return true;
+        }
+
+        const currentSlash = slashRef.current;
+        const items = slashItemsRef.current;
+        if (currentSlash.open && items.length > 0) {
+          if (event.key === 'ArrowDown') {
+            event.preventDefault();
+            setSlash((prev) => ({
+              ...prev,
+              selectedIndex: (prev.selectedIndex + 1) % items.length,
+            }));
+            return true;
+          }
+          if (event.key === 'ArrowUp') {
+            event.preventDefault();
+            setSlash((prev) => ({
+              ...prev,
+              selectedIndex: (prev.selectedIndex - 1 + items.length) % items.length,
+            }));
+            return true;
+          }
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            const picked = items[currentSlash.selectedIndex] ?? items[0];
+            if (picked) {
+              runSlashItem(picked, editor, currentSlash.from, currentSlash.to);
+            }
+            return true;
+          }
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            setSlash(INITIAL_SLASH_STATE);
+            return true;
+          }
+        }
+        return false;
+      },
+    },
+    onUpdate: ({ editor: activeEditor }) => {
+      if (modeRef.current === 'source') return;
+      const md = activeEditor.getMarkdown();
+      lastEmittedRef.current = md;
+      latestValueRef.current = md;
+      onChangeRef.current(md);
+
+      if (modeRef.current !== 'write') {
+        setSlash(INITIAL_SLASH_STATE);
+        return;
+      }
+
+      // Detect `/` trigger at start of a paragraph block.
+      const { selection } = activeEditor.state;
+      if (!selection.empty) {
+        setSlash(INITIAL_SLASH_STATE);
+        return;
+      }
+      const { $from } = selection;
+      if ($from.parent.type.name !== 'paragraph') {
+        setSlash(INITIAL_SLASH_STATE);
+        return;
+      }
+      const textBefore = $from.parent.textBetween(0, $from.parentOffset, '\n', ' ');
+      const match = /^\/([a-zA-Z0-9 ]{0,24})$/.exec(textBefore);
+      if (!match) {
+        if (slashRef.current.open) {
+          setSlash(INITIAL_SLASH_STATE);
+        }
+        return;
+      }
+
+      const from = $from.start();
+      const to = $from.pos;
+      const coords = activeEditor.view.coordsAtPos($from.pos);
+      const top = Math.min(window.innerHeight - 300, Math.max(88, coords.bottom + 6));
+      const left = Math.min(window.innerWidth - 256, Math.max(16, coords.left));
+      setSlash((prev) => ({
+        open: true,
+        query: match[1] ?? '',
+        from,
+        to,
+        top,
+        left,
+        selectedIndex: prev.open && prev.query === (match[1] ?? '') ? prev.selectedIndex : 0,
+      }));
+    },
+    onSelectionUpdate: ({ editor: activeEditor }) => {
+      const { from, to, empty } = activeEditor.state.selection;
+      if (empty) {
+        onSelectionChangeRef.current?.('');
+        setBubbleLinkOpen(false);
+        return;
+      }
+      const selected = activeEditor.state.doc.textBetween(from, to, '\n').trim();
+      onSelectionChangeRef.current?.(selected);
+    },
+    onBlur: () => {
+      // Allow mouse click on slash menu option before dismissing.
+      window.setTimeout(() => {
+        setSlash((prev) => (prev.open ? INITIAL_SLASH_STATE : prev));
+      }, 120);
+      onBlur?.();
+    },
+  });
+
+  // Expose synchronous flush getter so parent can read latest markdown on unmount / Cmd+S.
+  useEffect(() => {
+    if (!editorRefCallback) return;
+    editorRefCallback(() => {
+      if (modeRef.current === 'source') {
+        return latestValueRef.current;
+      }
+      if (editor && !editor.isDestroyed) {
+        return editor.getMarkdown();
+      }
+      return lastEmittedRef.current;
+    });
+  }, [editor, editorRefCallback]);
+
+  // Bidirectional mode switching.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const prevMode = prevModeRef.current;
+    prevModeRef.current = mode;
+
+    if (prevMode !== mode) {
+      if (mode === 'source') {
+        const md = editor.getMarkdown();
+        const prevValue = latestValueRef.current;
+        lastEmittedRef.current = md;
+        latestValueRef.current = md;
+        if (md !== prevValue) {
+          onChangeRef.current(md);
+        }
+        window.setTimeout(() => textareaRef.current?.focus(), 0);
+      } else {
+        if (prevMode === 'source') {
+          const next = latestValueRef.current;
+          lastEmittedRef.current = next;
+          editor.commands.setContent(next, {
+            contentType: 'markdown',
+            emitUpdate: false,
+          });
+        }
+        editor.setEditable(mode === 'write');
+      }
+    } else {
+      editor.setEditable(mode === 'write');
+    }
+  }, [editor, mode]);
+
+  // Sync external value updates (e.g. note switch, Tidy accept, Undo restore) without feedback loops.
+  useEffect(() => {
+    if (value === lastEmittedRef.current) return;
+    lastEmittedRef.current = value;
+    latestValueRef.current = value;
+    if (editor && !editor.isDestroyed && modeRef.current !== 'source') {
+      editor.commands.setContent(value, {
+        contentType: 'markdown',
+        emitUpdate: false,
+      });
+    }
+  }, [editor, value]);
+
+  // Honor external focus requests (e.g. pressing Enter in Title input).
+  useEffect(() => {
+    if (focusTrigger === prevFocusTriggerRef.current) return;
+    prevFocusTriggerRef.current = focusTrigger;
+    if (mode === 'source') {
+      textareaRef.current?.focus();
+    } else if (editor && !editor.isDestroyed && mode === 'write') {
+      editor.commands.focus('start');
+    }
+  }, [editor, focusTrigger, mode]);
+
+  const handleSourceChange = (next: string) => {
+    latestValueRef.current = next;
+    lastEmittedRef.current = next;
+    onChange(next);
+  };
+
+  const handleSourceSelection = () => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const selected = el.value.slice(el.selectionStart, el.selectionEnd).trim();
+    onSelectionChange?.(selected);
+  };
+
+  const getCurrentSelectedText = (): string => {
+    if (!editor) return '';
+    const { from, to, empty } = editor.state.selection;
+    if (empty) return '';
+    return editor.state.doc.textBetween(from, to, '\n').trim();
+  };
+
+  const applyBubbleLink = () => {
+    if (!editor) return;
+    const trimmed = bubbleLinkUrl.trim();
+    if (!trimmed) {
+      editor.chain().focus().unsetLink().run();
+      setBubbleLinkOpen(false);
+      return;
+    }
+    const valid = validateSafeHttpUrl(trimmed);
+    if (!valid) return;
+    editor.chain().focus().extendMarkRange('link').setLink({ href: valid }).run();
+    setBubbleLinkOpen(false);
+  };
+
+  return (
+    <div className={`w-full ${className}`}>
+      {showToolbar && mode === 'write' ? (
+        <FormattingToolbar
+          editor={editor}
+          registerOpenLink={(opener) => {
+            openLinkFnRef.current = opener;
+          }}
+        />
+      ) : null}
+
+      {mode === 'source' ? (
+        <div
+          className="mx-auto w-full px-6 pt-4 pb-[var(--bottom-safe-area)] sm:px-10"
+          style={{ maxWidth: `${measurePx + 80}px` }}
+        >
+          <textarea
+            ref={textareaRef}
+            data-lenis-prevent
+            aria-label="Markdown source editor"
+            value={value}
+            onChange={(e) => handleSourceChange(e.target.value)}
+            onSelect={handleSourceSelection}
+            onBlur={onBlur}
+            spellCheck={false}
+            placeholder={placeholder}
+            className="min-h-[60vh] w-full resize-none rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-5 font-mono text-[14px] leading-[1.6] text-[var(--ink-primary)] [tab-size:2] placeholder:text-[var(--ink-muted)] focus:border-[var(--border-default)] focus:outline-none"
+          />
+        </div>
+      ) : (
+        <div
+          data-lenis-prevent
+          className="mx-auto w-full px-6 pt-4 pb-8 sm:px-10"
+          style={{ maxWidth: `${measurePx + 80}px` }}
+        >
+          {editor ? (
+            <BubbleMenu
+              editor={editor}
+              options={{ offset: 8, placement: 'top' }}
+              shouldShow={({ editor: ed, state }) =>
+                mode === 'write' && !state.selection.empty && ed.isEditable
+              }
+            >
+              <div className="popover flex flex-wrap items-center gap-0.5 rounded-[8px] border border-[var(--border-default)] bg-[rgba(36,43,59,0.96)] p-1 shadow-[0_12px_28px_rgba(4,7,13,0.6)] backdrop-blur-md">
+                {bubbleLinkOpen ? (
+                  <div className="flex items-center gap-1 px-1">
+                    <input
+                      type="url"
+                      autoFocus
+                      value={bubbleLinkUrl}
+                      onChange={(e) => setBubbleLinkUrl(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          applyBubbleLink();
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setBubbleLinkOpen(false);
+                        }
+                      }}
+                      placeholder="https://..."
+                      className="h-6 w-[180px] rounded border border-[var(--border-default)] bg-[var(--bg-inset)] px-2 font-mono text-[11.5px] text-[var(--ink-primary)] focus:border-[var(--border-focus)] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={applyBubbleLink}
+                      className="h-6 rounded bg-[var(--accent-lamp)] px-2 text-[11.5px] font-semibold text-[var(--ink-on-lamp)]"
+                    >
+                      Set
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      title="Bold"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => editor.chain().focus().toggleBold().run()}
+                      className={`inline-flex h-6 w-6 items-center justify-center rounded ${
+                        editor.isActive('bold')
+                          ? 'bg-[var(--accent-lamp-soft)] text-[var(--accent-lamp)]'
+                          : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      <Bold size={13} strokeWidth={2} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Italic"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => editor.chain().focus().toggleItalic().run()}
+                      className={`inline-flex h-6 w-6 items-center justify-center rounded ${
+                        editor.isActive('italic')
+                          ? 'bg-[var(--accent-lamp-soft)] text-[var(--accent-lamp)]'
+                          : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      <Italic size={13} strokeWidth={1.75} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Inline code"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => editor.chain().focus().toggleCode().run()}
+                      className={`inline-flex h-6 w-6 items-center justify-center rounded ${
+                        editor.isActive('code')
+                          ? 'bg-[var(--accent-lamp-soft)] text-[var(--accent-lamp)]'
+                          : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      <Code size={13} strokeWidth={1.75} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Link"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setBubbleLinkUrl(
+                          (editor.getAttributes('link')?.href as string | undefined) ??
+                            '',
+                        );
+                        setBubbleLinkOpen(true);
+                      }}
+                      className={`inline-flex h-6 w-6 items-center justify-center rounded ${
+                        editor.isActive('link')
+                          ? 'bg-[var(--accent-lamp-soft)] text-[var(--accent-lamp)]'
+                          : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      <Link2 size={13} strokeWidth={1.75} aria-hidden="true" />
+                    </button>
+
+                    {onAskMochi || onCreateTask ? (
+                      <span
+                        className="mx-0.5 h-3.5 w-px bg-[var(--border-subtle)]"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+
+                    {onAskMochi ? (
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          const selected = getCurrentSelectedText();
+                          if (selected) onAskMochi(selected);
+                        }}
+                        className="inline-flex h-6 items-center gap-1 rounded px-2 text-[11.5px] font-medium text-[var(--accent-lamp)] hover:bg-[var(--accent-lamp-soft)]"
+                      >
+                        <Sparkles size={12} strokeWidth={1.75} aria-hidden="true" />
+                        <span>Ask Mochi</span>
+                      </button>
+                    ) : null}
+
+                    {onCreateTask ? (
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          const selected = getCurrentSelectedText();
+                          if (selected) onCreateTask(selected);
+                        }}
+                        className="inline-flex h-6 items-center gap-1 rounded px-2 text-[11.5px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+                      >
+                        <CheckSquare size={12} strokeWidth={1.75} aria-hidden="true" />
+                        <span>Create task</span>
+                      </button>
+                    ) : null}
+                  </>
+                )}
+              </div>
+            </BubbleMenu>
+          ) : null}
+
+          <EditorContent editor={editor} />
+
+          <SlashCommandMenu
+            open={mode === 'write' && slash.open}
+            top={slash.top}
+            left={slash.left}
+            items={filteredSlashItems}
+            selectedIndex={slash.selectedIndex}
+            onHover={(index) => setSlash((prev) => ({ ...prev, selectedIndex: index }))}
+            onSelect={(item) => runSlashItem(item, editor, slash.from, slash.to)}
+          />
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,343 @@
+@import "tailwindcss";
+
+:root {
+  /* Nocturnal Room & Desk Surfaces (Cool Unlit Periphery -> Lit Desk) */
+  --bg-room: #10141D;              /* oklch(0.192 0.019 266.0) */
+  --bg-inset: #131722;             /* oklch(0.206 0.023 268.9) */
+  --bg-desk: #161B26;              /* oklch(0.222 0.023 265.6) */
+  --bg-surface: #1D2330;           /* oklch(0.256 0.026 265.3) */
+  --bg-elevated: #242B3B;          /* oklch(0.290 0.031 266.2) */
+
+  /* Persistent Walnut Desk Ledge (Warm Architectural Grounding) */
+  --bg-ledge: #1C1714;             /* oklch(0.209 0.010 52.9) */
+  --bg-ledge-top: #2A221D;         /* oklch(0.259 0.015 53.9) */
+  --ledge-bevel-line: rgba(239, 184, 104, 0.24);
+
+  /* Nocturnal Ink (Warm Ivory, Zero Astigmatic Halation) */
+  --ink-primary: #F4EFE6;          /* oklch(0.954 0.013 82.4) */
+  --ink-secondary: #B8C3D6;        /* oklch(0.815 0.029 261.5) */
+  --ink-muted: #8E9CB4;            /* oklch(0.690 0.039 261.2) */
+  --ink-on-lamp: #15120E;          /* oklch(0.184 0.009 75.0) */
+
+  /* Signature Lamp & Structural Accents */
+  --accent-lamp: #EFB868;          /* oklch(0.817 0.117 75.2) */
+  --accent-lamp-hover: #F4C782;    /* oklch(0.854 0.101 77.5) */
+  --accent-lamp-deep: #BD8846;     /* oklch(0.666 0.105 70.2) */
+  --accent-lamp-soft: rgba(239, 184, 104, 0.13);
+  --accent-collar: #384868;        /* oklch(0.403 0.058 263.6) */
+  --accent-collar-hover: #485B80;  /* oklch(0.471 0.065 263.2) */
+
+  /* Hairline Borders & Focus */
+  --border-subtle: rgba(184, 195, 214, 0.10);
+  --border-default: rgba(184, 195, 214, 0.17);
+  --border-warm: rgba(239, 184, 104, 0.30);
+  --border-focus: #EFB868;
+
+  /* Semantic States (Evening-Muted Luminance) */
+  --state-success: #7EC699;        /* oklch(0.767 0.097 155.9) */
+  --state-success-bg: rgba(126, 198, 153, 0.12);
+  --state-info: #8AB4E8;           /* oklch(0.759 0.088 254.1) */
+  --state-info-bg: rgba(138, 180, 232, 0.12);
+  --state-warn: #EFB868;           /* oklch(0.817 0.117 75.2) */
+  --state-warn-bg: rgba(239, 184, 104, 0.14);
+  --state-danger: #E88383;         /* oklch(0.720 0.124 20.6) */
+  --state-danger-bg: rgba(232, 131, 131, 0.13);
+
+  /* Tactile Object Shells & Cartridge Label Paper */
+  --shell-sage: #476657;           /* oklch(0.481 0.044 163.3) */
+  --shell-indigo: #384868;         /* oklch(0.403 0.058 263.6) */
+  --shell-oxblood: #6D3A42;        /* oklch(0.415 0.072 10.7) */
+  --shell-ochre: #7A5B30;          /* oklch(0.494 0.072 73.8) */
+  --shell-teal: #365B65;           /* oklch(0.448 0.045 216.9) */
+  --shell-plum: #554263;           /* oklch(0.413 0.059 310.2) */
+  --label-paper: #E8E0D0;          /* oklch(0.909 0.023 84.6) */
+  --label-ink: #1B1815;            /* oklch(0.211 0.007 67.4) */
+  --label-muted: #554E45;          /* oklch(0.428 0.017 74.2) */
+
+  /* Localized Desk-Lamp Cone & Matte Micro-Grain */
+  --lamp-cone: radial-gradient(
+    ellipse 62% 44% at 20% 0%,
+    rgba(239, 184, 104, 0.10) 0%,
+    rgba(239, 184, 104, 0.03) 48%,
+    transparent 74%
+  );
+  --grain-overlay: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)'/%3E%3C/svg%3E");
+
+  /* Layout & Z-Index Stacking Contract */
+  --utility-height: 44px;
+  --ledge-height: 52px;
+  --bottom-safe-area: 108px;
+  --z-ambient: 0;
+  --z-content: 10;
+  --z-sticky: 20;
+  --z-ledge: 40;
+  --z-mochi: 45;
+  --z-chat-drawer: 50;
+  --z-popover: 60;
+  --z-toast: 70;
+  --z-modal: 80;
+
+  /* Motion Easing Vocabulary */
+  --ease-out-snappy: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-settle: cubic-bezier(0.35, 0, 0, 1);
+  --ease-in-out-move: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* Optional Dimmed Warm Sepia Paper Reading Sheet (Scoped to Reader Sheet Only) */
+.reader-sheet[data-theme="sepia"] {
+  --paper-bg: #E5DAC5;
+  --paper-surface: #D9CCB3;
+  --paper-ink: #231E18;
+  --paper-secondary: #4A4136;
+  --paper-muted: #5E5345;
+  --paper-accent: #854C16;
+  --paper-border: rgba(35, 30, 24, 0.16);
+}
+
+@theme inline {
+  --font-serif: var(--font-literata), Georgia, serif;
+  --font-sans: var(--font-source-sans), system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace;
+
+  --color-room: var(--bg-room);
+  --color-inset: var(--bg-inset);
+  --color-desk: var(--bg-desk);
+  --color-surface: var(--bg-surface);
+  --color-elevated: var(--bg-elevated);
+  --color-ledge: var(--bg-ledge);
+  --color-ledge-top: var(--bg-ledge-top);
+
+  --color-ink-primary: var(--ink-primary);
+  --color-ink-secondary: var(--ink-secondary);
+  --color-ink-muted: var(--ink-muted);
+  --color-ink-on-lamp: var(--ink-on-lamp);
+
+  --color-lamp: var(--accent-lamp);
+  --color-lamp-hover: var(--accent-lamp-hover);
+  --color-lamp-deep: var(--accent-lamp-deep);
+  --color-collar: var(--accent-collar);
+  --color-collar-hover: var(--accent-collar-hover);
+
+  --color-state-success: var(--state-success);
+  --color-state-info: var(--state-info);
+  --color-state-warn: var(--state-warn);
+  --color-state-danger: var(--state-danger);
+}
+
+html {
+  background-color: var(--bg-room);
+  color: var(--ink-primary);
+  color-scheme: dark;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  min-height: 100dvh;
+  background-color: var(--bg-room);
+  color: var(--ink-primary);
+  margin: 0;
+}
+
+:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.pixel-art {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes toast-progress {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes popover-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes room-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes room-settle-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.popover {
+  animation: popover-in 140ms var(--ease-out-snappy) both;
+}
+
+.toast {
+  animation: toast-in 220ms var(--ease-out-snappy) both;
+}
+
+/* Coarse-pointer overflow menu button fallback (hidden on fine desktop pointers) */
+.coarse-only {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .coarse-only {
+    display: inline-flex;
+  }
+}
+
+/* Responsive Desk Ledge room switcher pill width (40px icons <640px, 84px desktop) */
+.desk-ledge {
+  --ledge-nav-w: 40px;
+  view-transition-name: desk-ledge;
+  background: linear-gradient(180deg, var(--bg-ledge-top) 0%, var(--bg-ledge) 100%);
+  border-top: 1px solid var(--ledge-bevel-line);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+@media (min-width: 640px) {
+  .desk-ledge {
+    --ledge-nav-w: 84px;
+  }
+}
+
+.mochi-host {
+  view-transition-name: mochi-host;
+}
+
+/* React 19.3 <ViewTransition> room crossfade (110ms exit / 240ms settle enter) */
+::view-transition-old(.room-exit),
+::view-transition-old(room-canvas) {
+  animation: room-fade-out 110ms var(--ease-out-snappy) both;
+}
+
+::view-transition-new(.room-enter),
+::view-transition-new(room-canvas) {
+  animation: room-settle-in 240ms var(--ease-settle) both;
+}
+
+/* Shared cloth-spine book handoff (/library -> /library/[id]) */
+::view-transition-group(.book-morph) {
+  animation-duration: 260ms;
+  animation-timing-function: var(--ease-settle);
+  overflow: clip;
+}
+
+::view-transition-old(.book-morph),
+::view-transition-new(.book-morph) {
+  height: 100%;
+  object-fit: cover;
+}
+
+/* Keep persistent smoked-walnut DeskLedge and Mochi pinned and uninterrupted */
+::view-transition-group(desk-ledge),
+::view-transition-old(desk-ledge),
+::view-transition-new(desk-ledge),
+::view-transition-group(mochi-host),
+::view-transition-old(mochi-host),
+::view-transition-new(mochi-host) {
+  animation: none;
+}
+
+.room-ambient-backdrop {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: var(--z-ambient);
+  background-image: var(--lamp-cone);
+}
+
+.room-ambient-grain {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: var(--z-ambient);
+  background-image: var(--grain-overlay);
+  opacity: 0.025;
+  mix-blend-mode: overlay;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+
+  ::view-transition-old(*),
+  ::view-transition-new(*),
+  ::view-transition-group(*) {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+  }
+
+  .view-canvas,
+  .popover,
+  .chat-drawer,
+  .toast {
+    transition: opacity 150ms ease !important;
+    transform: none !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .context-menu,
+  .chat-drawer,
+  .studio-toolbar,
+  .popover,
+  .toast,
+  .top-utility-strip,
+  .reader-bar,
+  .chapter-drawer,
+  .task-inspector {
+    backdrop-filter: none !important;
+    background-color: var(--bg-elevated) !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --border-subtle: rgba(244, 239, 230, 0.28);
+    --border-default: rgba(244, 239, 230, 0.48);
+    --border-warm: rgba(239, 184, 104, 0.62);
+  }
+}
