@@ -8,11 +8,17 @@ import {
   Copy,
   ExternalLink,
   FolderInput,
+  Palette,
   Pencil,
   Trash2,
 } from 'lucide-react';
 import { SiteFavicon } from '@/components/desk/SiteFavicon';
-import { getHost, getShellVar } from '@/components/desk/pin-utils';
+import {
+  OLED_SHELL_SWATCHES,
+  getCanonicalShellPreset,
+  getHost,
+  resolvePinShell,
+} from '@/components/desk/pin-utils';
 import {
   AppContextMenu,
   type ContextMenuEntry,
@@ -24,6 +30,8 @@ export interface ReferenceFolderCardProps {
   onOpen: (pin: PinnedSite) => void;
   onCopyLink: (pin: PinnedSite) => void;
   onEdit: (pin: PinnedSite) => void;
+  onEditCustomColor: (pin: PinnedSite) => void;
+  onChangeShellColor: (pin: PinnedSite, shellColor: string) => void;
   onMoveTo: (pin: PinnedSite, targetCategory: PinCategory) => void;
   onDelete: (pin: PinnedSite) => void;
 }
@@ -33,6 +41,8 @@ export function ReferenceFolderCard({
   onOpen,
   onCopyLink,
   onEdit,
+  onEditCustomColor,
+  onChangeShellColor,
   onMoveTo,
   onDelete,
 }: ReferenceFolderCardProps) {
@@ -46,7 +56,11 @@ export function ReferenceFolderCard({
   } = useSortable({ id: pin.id });
 
   const host = getHost(pin.url);
-  const tabColor = getShellVar(pin.accentColor);
+  const shell = resolvePinShell(pin);
+  const activePreset =
+    shell.id === 'custom'
+      ? null
+      : getCanonicalShellPreset(pin.shellColor, pin.accentColor);
 
   const style: CSSProperties = {
     transform: CSS.Transform.toString(transform),
@@ -79,6 +93,32 @@ export function ReferenceFolderCard({
       icon: Pencil,
       shortcut: 'E',
       onSelect: () => onEdit(pin),
+    },
+    {
+      kind: 'submenu',
+      id: 'shell-color',
+      label: 'Shell color',
+      icon: Palette,
+      items: [
+        ...OLED_SHELL_SWATCHES.map((swatch) => ({
+          kind: 'item' as const,
+          id: `shell-${swatch.id}`,
+          label: swatch.label,
+          swatchColor: swatch.fill,
+          swatchRim: swatch.rim,
+          checked: activePreset === swatch.id,
+          onSelect: () => onChangeShellColor(pin, swatch.id),
+        })),
+        { kind: 'separator' as const, id: 'sep-shell-custom' },
+        {
+          kind: 'item' as const,
+          id: 'shell-custom',
+          label: 'Custom color...',
+          icon: Palette,
+          checked: shell.id === 'custom',
+          onSelect: () => onEditCustomColor(pin),
+        },
+      ],
     },
     {
       kind: 'submenu',
@@ -159,26 +199,35 @@ export function ReferenceFolderCard({
           isDragging ? 'scale-[1.02] opacity-90' : 'hover:-translate-y-[2px]'
         }`}
       >
-        {/* Raised 48x9px top-left folder index tab */}
+        {/* Raised 48x10px top-left folder index tab */}
         <div
           aria-hidden="true"
-          className="relative h-[9px] w-[48px] rounded-t-[4px] border border-b-0 border-[var(--border-default)] bg-[var(--bg-surface)] transition-colors duration-[180ms] group-hover:border-[var(--border-warm)]"
-        >
-          <span
-            style={{ backgroundColor: tabColor }}
-            className="absolute inset-0 rounded-t-[3px] opacity-65"
-          />
-        </div>
+          style={{
+            backgroundColor: shell.fill,
+            borderColor: shell.rim,
+          }}
+          className="relative h-[10px] w-[48px] rounded-t-[4px] border border-b-0 transition-colors duration-[180ms] group-hover:brightness-110"
+        />
 
-        {/* Folder body (84px tall) */}
-        <div className="flex h-[84px] flex-1 flex-col justify-between rounded-[0_8px_8px_8px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2.5 transition-[border-color,box-shadow] duration-[180ms] ease-[var(--ease-settle)] group-hover:border-[var(--border-warm)] group-hover:shadow-[0_8px_18px_rgba(5,8,14,0.38)]">
+        {/* Folder body (83px tall) */}
+        <div
+          data-reveal-card
+          data-reveal-dragging={isDragging ? 'true' : undefined}
+          style={
+            {
+              borderTopColor: shell.rim,
+              '--reveal-radius': '0 8px 8px 8px',
+            } as CSSProperties
+          }
+          className="reveal-card flex h-[83px] flex-1 flex-col justify-between rounded-[0_8px_8px_8px] border border-t-[2px] border-[var(--border-default)] bg-[var(--bg-glass)] px-3 py-2.5 backdrop-blur-md transition-[border-color,box-shadow] duration-[180ms] ease-[var(--ease-settle)] group-hover:border-[var(--border-warm)] group-hover:shadow-[0_8px_18px_rgba(0,0,0,0.62)]"
+        >
           <div className="flex items-start justify-between gap-2">
             <div className="flex min-w-0 items-start gap-2">
               <SiteFavicon
                 url={pin.url}
                 title={pin.title}
                 iconUrl={pin.iconUrl}
-                accentColor={pin.accentColor}
+                accentColor={shell.fill}
                 size={16}
                 tone="dark"
               />

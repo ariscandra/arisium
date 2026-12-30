@@ -7,8 +7,8 @@ export default function manifest(): MetadataRoute.Manifest {
     description: 'Private late-night study desk, reading library, notes studio, and board.',
     start_url: '/',
     display: 'standalone',
-    background_color: '#10141D',
-    theme_color: '#10141D',
+    background_color: '#000000',
+    theme_color: '#000000',
     icons: [
       {
         src: '/icon-192.png',

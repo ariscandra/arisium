@@ -43,6 +43,7 @@ export interface TiptapMarkdownEditorProps {
   value: string;
   onChange: (markdown: string) => void;
   mode: EditorMode;
+  externalRevision?: number;
   measurePx?: number;
   placeholder?: string;
   onSelectionChange?: (selectedText: string) => void;
@@ -84,7 +85,7 @@ const PROSEMIRROR_CLASS = [
   '[&_h1]:mt-6 [&_h1]:mb-3 [&_h1]:font-serif [&_h1]:text-[28px] [&_h1]:leading-[1.22] [&_h1]:font-semibold [&_h1]:tracking-[-0.022em] [&_h1]:text-[var(--ink-primary)]',
   '[&_h2]:mt-[1.6em] [&_h2]:mb-2 [&_h2]:font-serif [&_h2]:text-[22px] [&_h2]:leading-[1.3] [&_h2]:font-semibold [&_h2]:tracking-[-0.015em] [&_h2]:text-[var(--ink-primary)]',
   '[&_h3]:mt-5 [&_h3]:mb-2 [&_h3]:font-serif [&_h3]:text-[18.4px] [&_h3]:leading-[1.35] [&_h3]:font-medium [&_h3]:tracking-[-0.01em] [&_h3]:text-[var(--ink-primary)]',
-  '[&_a]:text-[var(--accent-lamp)] [&_a]:underline [&_a]:decoration-[rgba(239,184,104,0.45)] [&_a]:underline-offset-2 [&_a:hover]:decoration-[var(--accent-lamp)]',
+  '[&_a]:text-[var(--accent-lamp)] [&_a]:underline [&_a]:decoration-[rgba(242,184,102,0.45)] [&_a]:underline-offset-2 [&_a:hover]:decoration-[var(--accent-lamp)]',
   '[&_strong]:font-semibold [&_strong]:text-[var(--ink-primary)]',
   '[&_em]:italic',
   '[&_s]:text-[var(--ink-muted)] [&_s]:line-through',
@@ -109,6 +110,7 @@ export function TiptapMarkdownEditor({
   value,
   onChange,
   mode,
+  externalRevision = 0,
   measurePx = 680,
   placeholder = 'Write Markdown or type / for commands',
   onSelectionChange,
@@ -130,6 +132,7 @@ export function TiptapMarkdownEditor({
   const prevModeRef = useRef<EditorMode>(mode);
   const lastEmittedRef = useRef<string>(value);
   const latestValueRef = useRef<string>(value);
+  const lastAppliedRevisionRef = useRef<number>(externalRevision);
   const openLinkFnRef = useRef<(() => void) | null>(null);
   const onChangeRef = useRef(onChange);
   const onSelectionChangeRef = useRef(onSelectionChange);
@@ -147,7 +150,6 @@ export function TiptapMarkdownEditor({
     onSlashBrainstormRef.current = onSlashBrainstorm;
     slashRef.current = slash;
     modeRef.current = mode;
-    latestValueRef.current = value;
   });
 
   const allSlashItems = useMemo(
@@ -430,18 +432,40 @@ export function TiptapMarkdownEditor({
     }
   }, [editor, mode]);
 
-  // Sync external value updates (e.g. note switch, Tidy accept, Undo restore) without feedback loops.
+  // Sync external value updates (e.g. remote sync, Tidy accept, Backup restore) without echoing active edits.
   useEffect(() => {
-    if (value === lastEmittedRef.current) return;
-    lastEmittedRef.current = value;
-    latestValueRef.current = value;
+    const revisionChanged = externalRevision !== lastAppliedRevisionRef.current;
+    if (value === lastEmittedRef.current) {
+      if (revisionChanged) {
+        lastAppliedRevisionRef.current = externalRevision;
+      }
+      return;
+    }
+
+    if (!revisionChanged && editor && !editor.isDestroyed && editor.isFocused) {
+      return;
+    }
+
     if (editor && !editor.isDestroyed && modeRef.current !== 'source') {
+      if (!revisionChanged && editor.getMarkdown() === value) {
+        lastEmittedRef.current = value;
+        latestValueRef.current = value;
+        return;
+      }
+      lastEmittedRef.current = value;
+      latestValueRef.current = value;
+      lastAppliedRevisionRef.current = externalRevision;
       editor.commands.setContent(value, {
         contentType: 'markdown',
         emitUpdate: false,
       });
+      return;
     }
-  }, [editor, value]);
+
+    lastEmittedRef.current = value;
+    latestValueRef.current = value;
+    lastAppliedRevisionRef.current = externalRevision;
+  }, [editor, value, externalRevision]);
 
   // Honor external focus requests (e.g. pressing Enter in Title input).
   useEffect(() => {
@@ -531,7 +555,7 @@ export function TiptapMarkdownEditor({
                 mode === 'write' && !state.selection.empty && ed.isEditable
               }
             >
-              <div className="popover flex flex-wrap items-center gap-0.5 rounded-[8px] border border-[var(--border-default)] bg-[rgba(36,43,59,0.96)] p-1 shadow-[0_12px_28px_rgba(4,7,13,0.6)] backdrop-blur-md">
+              <div className="popover flex flex-wrap items-center gap-0.5 rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] p-1 shadow-[0_12px_28px_rgba(0,0,0,0.72)] backdrop-blur-md">
                 {bubbleLinkOpen ? (
                   <div className="flex items-center gap-1 px-1">
                     <input

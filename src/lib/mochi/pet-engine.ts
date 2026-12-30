@@ -2,12 +2,14 @@ import {
   PET_REACTION_TO_ANIM,
   workspaceBus,
   type MochiAnimState,
+  type MochiChatRect,
   type MochiNudgeKind,
   type PetReactionAnimation,
 } from '@/lib/mochi/events';
 import {
   MOCHI_ANIMS,
   MOCHI_ATLAS,
+  PERSIAN_CLIPS,
   getFlippedAnchorX,
   type FrameAnchor,
   type MochiFxKey,
@@ -50,6 +52,7 @@ export interface ProactiveNudge {
 export interface MochiPetConfig {
   viewportWidth: number;
   scale: number;
+  spriteCssWidth?: number;
   stayHere: boolean;
   activityLevel: MochiActivityLevel;
   reducedMotion: boolean;
@@ -102,6 +105,12 @@ export const POUNCE_COOLDOWN_MS = 15_000;
 export const ALERT_COOLDOWN_MS = 10_000;
 export const WALK_SPEED_PX_S = 45;
 export const TROT_SPEED_PX_S = 96;
+export const YIELD_TROT_SPEED_PX_S = 120;
+export const BOWL_EAT_DURATION_MS = 3500;
+export const BOWL_EAT_MIDPOINT_MS = 1750;
+export const AUTO_HUNGER_ENERGY_THRESHOLD = 55;
+export const AUTO_HUNGER_INTERVAL_MS = 90 * 60 * 1000;
+export const DESKTOP_CHAT_YIELD_MIN_VW = 768;
 export const WELCOME_BACK_GREETING =
   'Welcome back. Your desk is right where you left it.';
 
@@ -192,6 +201,13 @@ export interface MochiPetEngineOptions {
   sfx?: MochiSfxHook;
   rng?: () => number;
   now?: () => number;
+  lastFedAt?: number | null;
+  onBowlEatMidpoint?: (nowMs: number) => void;
+  onBowlEatComplete?: (result: {
+    energy: number;
+    boredom: number;
+    lastFedAt: number;
+  }) => void;
 }
 
 export class MochiPetEngine {
@@ -203,6 +219,7 @@ export class MochiPetEngine {
   public needs: MochiNeeds;
   public petProgress = 0;
   public chatOpen = false;
+  public chatRect: MochiChatRect;
   public streaming = false;
   public droppedTreat: DroppedTreat | null = null;
   public fx: ActiveFx | null = null;
@@ -211,14 +228,28 @@ export class MochiPetEngine {
   public calendarNeedsReconnect = false;
   public config: MochiPetConfig;
 
+  public bowlX: number;
+  public bowlWidth = 32;
+  public bowlFoodLevel = 100;
+  public lastFedAt: number | null;
+
   private sfx: MochiSfxHook;
   private rng: () => number;
   private nowFn: () => number;
+  private onBowlEatMidpoint?: (nowMs: number) => void;
+  private onBowlEatComplete?: (result: {
+    energy: number;
+    boredom: number;
+    lastFedAt: number;
+  }) => void;
 
   private frameElapsedMs = 0;
   private stateElapsedMs = 0;
   private stateDurationMs = 4500;
   private nextBlinkMs = 4200;
+  private nextEarTwitchMs = 6800;
+  private earTwitchRemainingMs = 0;
+  private sessionStartMs: number;
   private lastUserActivityMs: number;
   private lastTickMs: number;
 
@@ -227,8 +258,13 @@ export class MochiPetEngine {
   private followTrotRemainingMs = 0;
   private vy = 0;
   private gentleDrop = false;
+  private fallTargetX: number | null = null;
   private activeStrokeAtMs = 0;
   private manualNap = false;
+  private yieldingToChat = false;
+  private walkingToBowl = false;
+  private eatingFromBowl = false;
+  private bowlEatMidpointFired = false;
 
   // Pounce parabola state
   private pounceStartX = 0;
@@ -240,7 +276,7 @@ export class MochiPetEngine {
   // Curious cursor state
   private curiousDwellMs = 0;
   private curiousCooldownUntilMs = 0;
-  private alertCooldownUntilMs = 0;
+  private alertCooldownUntilMs = 10_000;
   private lastCursorX: number | null = null;
 
   // Bus emit throttle
@@ -251,14 +287,20 @@ export class MochiPetEngine {
     this.sfx = options.sfx ?? noopMochiSfx;
     this.rng = options.rng ?? Math.random;
     this.nowFn = options.now ?? Date.now;
+    this.onBowlEatMidpoint = options.onBowlEatMidpoint;
+    this.onBowlEatComplete = options.onBowlEatComplete;
 
     const now = this.nowFn();
+    this.sessionStartMs = now;
     this.lastUserActivityMs = now;
     this.lastTickMs = now;
+    this.alertCooldownUntilMs = 0;
+    this.lastFedAt = options.lastFedAt ?? null;
 
     this.config = {
       viewportWidth: options.config?.viewportWidth ?? 1280,
       scale: options.config?.scale ?? MOCHI_ATLAS.scale,
+      spriteCssWidth: options.config?.spriteCssWidth,
       stayHere: options.config?.stayHere ?? false,
       activityLevel: options.config?.activityLevel ?? 'normal',
       reducedMotion: options.config?.reducedMotion ?? false,
@@ -266,6 +308,16 @@ export class MochiPetEngine {
       proactiveNudgesEnabled: options.config?.proactiveNudgesEnabled ?? true,
       showAmbientGreetings: options.config?.showAmbientGreetings ?? true,
     };
+
+    this.chatRect = {
+      open: false,
+      left: 0,
+      top: 0,
+      width: 0,
+      height: 0,
+      viewportWidth: this.config.viewportWidth,
+    };
+    this.bowlX = Math.round(this.config.viewportWidth * 0.78);
 
     this.needs = {
       energy: clamp(options.initialNeeds?.energy ?? INITIAL_NEEDS.energy, 0, 100),
@@ -281,23 +333,62 @@ export class MochiPetEngine {
     const defaultX = Math.round(this.config.viewportWidth * 0.55);
     this.x = clamp(options.initialX ?? defaultX, minX, maxX);
     this.nextBlinkMs = 3000 + this.rng() * 3000;
+    this.nextEarTwitchMs = 5500 + this.rng() * 6500;
+  }
+
+  private getSpriteCssWidth(): number {
+    if (
+      typeof this.config.spriteCssWidth === 'number' &&
+      Number.isFinite(this.config.spriteCssWidth) &&
+      this.config.spriteCssWidth > 0
+    ) {
+      return this.config.spriteCssWidth;
+    }
+    return MOCHI_ATLAS.cellW * this.config.scale;
+  }
+
+  public getActiveVisualClip(): MochiAnimState | 'EAR_TWITCH' {
+    if (this.anim === 'IDLE_SIT' && this.earTwitchRemainingMs > 0) {
+      return 'EAR_TWITCH';
+    }
+    return this.anim;
   }
 
   public getRunwayBounds(): [number, number] {
-    const spriteW = MOCHI_ATLAS.cellW * this.config.scale;
+    const spriteW = this.getSpriteCssWidth();
     const minX = 24;
-    const maxX = Math.max(minX, this.config.viewportWidth - Math.max(120, spriteW + 24));
+    const maxX = Math.max(minX, Math.round(this.config.viewportWidth - spriteW - 24));
     return [minX, maxX];
   }
 
   /**
+   * Active patrol bounds shrink cleanly to the left of an open desktop Chat Box
+   * (>= 768px) while keeping the full bottom runway on narrow viewports.
+   */
+  public getActivePatrolBounds(): [number, number] {
+    const [minX, runwayMax] = this.getRunwayBounds();
+    if (
+      this.chatRect.open &&
+      this.chatRect.viewportWidth >= DESKTOP_CHAT_YIELD_MIN_VW
+    ) {
+      const spriteW = this.getSpriteCssWidth();
+      const maxX = Math.max(
+        minX,
+        Math.min(runwayMax, Math.round(this.chatRect.left - spriteW - 16)),
+      );
+      return [minX, maxX];
+    }
+    return [minX, runwayMax];
+  }
+
+  /**
    * Preferred resting zone avoids overlapping the left nav links (>380px)
-   * and right ledge utilities (<vw - 280px) whenever viewport width allows.
+   * and right ledge utilities (<vw - 280px) whenever active patrol bounds allow.
    */
   public getPreferredRestBounds(): [number, number] {
-    const [minX, maxX] = this.getRunwayBounds();
+    const [minX, maxX] = this.getActivePatrolBounds();
     const prefMin = 380;
-    const prefMax = this.config.viewportWidth - 280;
+    const prefMax = Math.min(maxX, this.config.viewportWidth - 280);
     if (prefMax - prefMin >= 160) {
       return [clamp(prefMin, minX, maxX), clamp(prefMax, minX, maxX)];
     }
@@ -306,19 +397,32 @@ export class MochiPetEngine {
 
   public updateConfig(patch: Partial<MochiPetConfig>): void {
     this.config = { ...this.config, ...patch };
-    const [minX, maxX] = this.getRunwayBounds();
+    const [minX, maxX] = this.yieldingToChat
+      ? this.getRunwayBounds()
+      : this.getActivePatrolBounds();
     this.x = clamp(this.x, minX, maxX);
 
     if (this.config.reducedMotion) {
       this.walkTargetX = null;
+      this.walkingToBowl = false;
+      this.yieldingToChat = false;
+      this.earTwitchRemainingMs = 0;
       this.liftY = 0;
+      const [activeMin, activeMax] = this.getActivePatrolBounds();
+      this.x = clamp(this.x, activeMin, activeMax);
       if (
         this.anim === 'WALK' ||
         this.anim === 'TROT' ||
         this.anim === 'CROUCH' ||
         this.anim === 'POUNCE'
       ) {
-        this.setAnim('IDLE_SIT');
+        this.setAnim(
+          this.chatOpen
+            ? this.streaming
+              ? 'THINKING'
+              : 'ATTENTIVE_CHAT'
+            : 'IDLE_SIT',
+        );
       }
     }
   }
@@ -332,6 +436,12 @@ export class MochiPetEngine {
     this.frameIndex = 0;
     this.frameElapsedMs = 0;
     this.stateElapsedMs = 0;
+    this.earTwitchRemainingMs = 0;
+
+    if (next !== 'EAT_TREAT') {
+      this.eatingFromBowl = false;
+      this.bowlEatMidpointFired = false;
+    }
 
     if (durationMs !== undefined) {
       this.stateDurationMs = durationMs;
@@ -477,6 +587,8 @@ export class MochiPetEngine {
     this.manualNap = false;
     this.activeStrokeAtMs = nowMs;
     this.walkTargetX = null;
+    this.walkingToBowl = false;
+    this.yieldingToChat = false;
 
     const logicalDelta = dist / Math.max(1, scale);
     this.petProgress += logicalDelta;
@@ -527,7 +639,10 @@ export class MochiPetEngine {
   public dropTreat(targetX?: number, nowMs = this.nowFn()): void {
     this.markUserActivity(nowMs);
     this.manualNap = false;
-    const [minX, maxX] = this.getRunwayBounds();
+    this.walkingToBowl = false;
+    this.eatingFromBowl = false;
+    this.yieldingToChat = false;
+    const [minX, maxX] = this.getActivePatrolBounds();
     const defaultDrop =
       this.x + this.dir * 84 <= maxX && this.x + this.dir * 84 >= minX
         ? this.x + this.dir * 84
@@ -539,7 +654,7 @@ export class MochiPetEngine {
 
     if (this.config.reducedMotion || this.config.stayHere || Math.abs(tx - this.x) <= 18) {
       this.dir = tx >= this.x ? 1 : -1;
-      this.setAnim('EAT_TREAT');
+      this.setAnim('EAT_TREAT', 1440);
       return;
     }
 
@@ -548,10 +663,89 @@ export class MochiPetEngine {
     this.setAnim('TROT', 12_000);
   }
 
+  public setBowlState(
+    info: {
+      x: number;
+      width: number;
+      foodLevel: number;
+      lastFedAt?: number | null;
+    },
+    nowMs = this.nowFn(),
+  ): void {
+    void nowMs;
+    this.bowlX = info.x;
+    this.bowlWidth = Math.max(16, info.width);
+    this.bowlFoodLevel = clamp(info.foodLevel, 0, 100);
+    if (info.lastFedAt !== undefined) {
+      this.lastFedAt = info.lastFedAt;
+    }
+  }
+
+  public walkToBowlAndEat(
+    bowlX: number,
+    bowlWidth: number,
+    source: 'bowl' | 'button' | 'auto' = 'bowl',
+    nowMs = this.nowFn(),
+  ): void {
+    if (this.anim === 'HELD' || this.anim === 'FALL') return;
+
+    if (source !== 'auto') {
+      this.markUserActivity(nowMs);
+    }
+    this.manualNap = false;
+    this.droppedTreat = null;
+    this.yieldingToChat = false;
+    this.bowlX = bowlX;
+    this.bowlWidth = Math.max(16, bowlWidth);
+
+    const spriteW = this.getSpriteCssWidth();
+    const mochiCenterX = this.x + spriteW / 2;
+    const bowlCenterX = bowlX + this.bowlWidth / 2;
+    const [minX, maxX] = this.getActivePatrolBounds();
+    const rawApproachX =
+      mochiCenterX <= bowlCenterX
+        ? bowlX - spriteW + 10
+        : bowlX + this.bowlWidth - 10;
+    const approachX = clamp(Math.round(rawApproachX), minX, maxX);
+
+    if (source !== 'auto') {
+      this.playSfx('treat');
+    }
+
+    if (
+      this.config.stayHere ||
+      this.config.reducedMotion ||
+      Math.abs(approachX - this.x) <= 14
+    ) {
+      this.walkTargetX = null;
+      this.walkingToBowl = false;
+      this.startBowlEating(nowMs);
+      return;
+    }
+
+    this.walkingToBowl = true;
+    this.walkTargetX = approachX;
+    this.dir = approachX >= this.x ? 1 : -1;
+    this.setAnim(source === 'auto' ? 'WALK' : 'TROT', 14_000);
+  }
+
+  private startBowlEating(nowMs: number): void {
+    void nowMs;
+    const spriteW = this.getSpriteCssWidth();
+    const mochiCenterX = this.x + spriteW / 2;
+    const bowlCenterX = this.bowlX + this.bowlWidth / 2;
+    this.dir = bowlCenterX >= mochiCenterX ? 1 : -1;
+    this.eatingFromBowl = true;
+    this.bowlEatMidpointFired = false;
+    this.setAnim('EAT_TREAT', BOWL_EAT_DURATION_MS);
+  }
+
   public nap(nowMs = this.nowFn()): void {
     this.markUserActivity(nowMs);
     this.manualNap = true;
     this.walkTargetX = null;
+    this.walkingToBowl = false;
+    this.yieldingToChat = false;
     this.droppedTreat = null;
     if (this.anim !== 'CURL_SLEEP' && this.anim !== 'LIE_DOWN') {
       this.setAnim('LIE_DOWN');
@@ -570,7 +764,10 @@ export class MochiPetEngine {
     this.markUserActivity(nowMs);
     this.manualNap = false;
     this.walkTargetX = null;
+    this.walkingToBowl = false;
+    this.yieldingToChat = false;
     this.droppedTreat = null;
+    this.fallTargetX = null;
     const [minX, maxX] = this.getRunwayBounds();
     this.x = clamp(x, minX, maxX);
     this.liftY = Math.max(0, liftY);
@@ -593,12 +790,32 @@ export class MochiPetEngine {
     if (this.anim !== 'HELD') return;
     this.markUserActivity(nowMs);
     this.gentleDrop = this.liftY < 60;
+
+    // Guard against dropping Mochi behind an open desktop Chat Box
+    let clampedReleaseX: number | null = null;
+    if (
+      this.chatRect.open &&
+      this.chatRect.viewportWidth >= DESKTOP_CHAT_YIELD_MIN_VW
+    ) {
+      const [, activeMax] = this.getActivePatrolBounds();
+      if (this.x > activeMax) {
+        clampedReleaseX = activeMax;
+      }
+    }
+
     if (this.liftY <= 4) {
       this.liftY = 0;
       this.vy = 0;
+      if (clampedReleaseX !== null) {
+        this.x = clampedReleaseX;
+        this.dir = 1;
+      }
+      this.fallTargetX = null;
       this.setAnim('LAND');
       return;
     }
+
+    this.fallTargetX = clampedReleaseX;
     this.vy = 0;
     this.setAnim('FALL', 10_000);
   }
@@ -641,24 +858,124 @@ export class MochiPetEngine {
     }
   }
 
+  public setChatRect(rect: MochiChatRect, nowMs = this.nowFn()): void {
+    this.chatRect = { ...rect };
+    this.chatOpen = rect.open;
+    if (Number.isFinite(rect.viewportWidth) && rect.viewportWidth > 0) {
+      this.config.viewportWidth = rect.viewportWidth;
+    }
+    this.markUserActivity(nowMs);
+
+    if (rect.open) {
+      this.manualNap = false;
+      this.walkingToBowl = false;
+      this.droppedTreat = null;
+
+      if (this.anim === 'HELD' || this.anim === 'FALL') {
+        return;
+      }
+
+      const spriteW = this.getSpriteCssWidth();
+      if (rect.viewportWidth >= DESKTOP_CHAT_YIELD_MIN_VW) {
+        const [minX, runwayMax] = this.getRunwayBounds();
+        const maxX = Math.max(
+          minX,
+          Math.min(runwayMax, Math.round(rect.left - spriteW - 16)),
+        );
+
+        if (this.x > maxX) {
+          if (this.config.reducedMotion) {
+            this.x = maxX;
+            this.dir = 1;
+            this.walkTargetX = null;
+            this.yieldingToChat = false;
+            this.setAnim(this.streaming ? 'THINKING' : 'ATTENTIVE_CHAT');
+          } else {
+            const yieldTarget = Math.max(
+              minX,
+              Math.min(maxX, Math.round(rect.left - spriteW - 20)),
+            );
+            this.walkTargetX = yieldTarget;
+            this.dir = -1;
+            this.yieldingToChat = true;
+            this.setAnim('TROT', 10_000);
+          }
+          return;
+        }
+
+        this.walkTargetX = null;
+        this.yieldingToChat = false;
+        this.dir = 1;
+        if (this.streaming) {
+          this.setAnim('THINKING');
+        } else if (
+          this.anim !== 'ATTENTIVE_CHAT' &&
+          this.anim !== 'MEOW_CHAT'
+        ) {
+          this.setAnim('MEOW_CHAT');
+          this.playSfx('meow');
+        }
+        return;
+      }
+
+      // Narrow viewport (< 768px): preserve full runway under elevated chat drawer
+      this.walkTargetX = null;
+      this.yieldingToChat = false;
+      if (this.streaming) {
+        this.setAnim('THINKING');
+      } else if (
+        this.anim !== 'ATTENTIVE_CHAT' &&
+        this.anim !== 'MEOW_CHAT'
+      ) {
+        this.setAnim('MEOW_CHAT');
+        this.playSfx('meow');
+      }
+      return;
+    }
+
+    const wasYielding = this.yieldingToChat;
+    this.yieldingToChat = false;
+    if (wasYielding) {
+      this.walkTargetX = null;
+    }
+    if (
+      wasYielding ||
+      this.anim === 'ATTENTIVE_CHAT' ||
+      this.anim === 'MEOW_CHAT' ||
+      (this.anim === 'THINKING' && !this.streaming)
+    ) {
+      this.setAnim('IDLE_SIT');
+    }
+  }
+
   public setChatState(open: boolean, nowMs = this.nowFn()): void {
     this.chatOpen = open;
+    this.chatRect = { ...this.chatRect, open };
     this.markUserActivity(nowMs);
     if (open) {
       this.manualNap = false;
       this.walkTargetX = null;
+      this.walkingToBowl = false;
       if (this.streaming) {
         this.setAnim('THINKING');
       } else if (this.anim !== 'HELD' && this.anim !== 'FALL') {
         this.setAnim('MEOW_CHAT');
         this.playSfx('meow');
       }
-    } else if (
-      this.anim === 'ATTENTIVE_CHAT' ||
-      this.anim === 'MEOW_CHAT' ||
-      (this.anim === 'THINKING' && !this.streaming)
-    ) {
-      this.setAnim('IDLE_SIT');
+    } else {
+      const wasYielding = this.yieldingToChat;
+      this.yieldingToChat = false;
+      if (wasYielding) {
+        this.walkTargetX = null;
+      }
+      if (
+        wasYielding ||
+        this.anim === 'ATTENTIVE_CHAT' ||
+        this.anim === 'MEOW_CHAT' ||
+        (this.anim === 'THINKING' && !this.streaming)
+      ) {
+        this.setAnim('IDLE_SIT');
+      }
     }
   }
 
@@ -726,7 +1043,7 @@ export class MochiPetEngine {
       return;
     }
 
-    const spriteW = MOCHI_ATLAS.cellW * this.config.scale;
+    const spriteW = this.getSpriteCssWidth();
     const catCenterX = this.x + spriteW / 2;
     const dx = cursorX - catCenterX;
     const distWidths = Math.abs(dx) / spriteW;
@@ -744,7 +1061,7 @@ export class MochiPetEngine {
       this.pounceCooldownUntilMs = nowMs + POUNCE_COOLDOWN_MS;
       this.curiousDwellMs = 0;
       this.dir = dx >= 0 ? 1 : -1;
-      const [minX, maxX] = this.getRunwayBounds();
+      const [minX, maxX] = this.getActivePatrolBounds();
       const maxLeap = 5 * spriteW;
       const desired = catCenterX + Math.sign(dx) * Math.min(Math.abs(dx), maxLeap) - spriteW / 2;
       this.pounceTargetX = clamp(desired, minX, maxX);
@@ -759,7 +1076,7 @@ export class MochiPetEngine {
         this.curiousDwellMs = 0;
         this.curiousCooldownUntilMs = nowMs + CURIOUS_COOLDOWN_MS;
         this.dir = dx >= 0 ? 1 : -1;
-        const [minX, maxX] = this.getRunwayBounds();
+        const [minX, maxX] = this.getActivePatrolBounds();
         const stopDist = spriteW * 0.8;
         const target = clamp(
           cursorX - Math.sign(dx) * stopDist - spriteW / 2,
@@ -807,31 +1124,93 @@ export class MochiPetEngine {
     // 1. Update three needs (strictly 1.0x drain late at night!)
     this.updateNeeds(dtSec, localHour);
 
-    // 2. Advance sprite frame timer (with stroke petting speedup on PURR / BELLY_UP)
-    const def = MOCHI_ANIMS[this.anim];
-    const strokeActive = nowMs - this.activeStrokeAtMs < 350;
-    let speedMult = 1.0;
-    if (strokeActive && this.anim === 'PURR') speedMult = 1.45;
-    if (strokeActive && this.anim === 'BELLY_UP') speedMult = 1.65;
-
-    this.frameElapsedMs += clampedDt * speedMult;
-    const stepMs = def.frameMs;
-    while (this.frameElapsedMs >= stepMs) {
-      this.frameElapsedMs -= stepMs;
-      if (this.frameIndex + 1 < def.frames) {
-        this.frameIndex++;
-      } else if (def.loop) {
+    // 2. Advance sprite frame timer (with stroke petting speedup & EAR_TWITCH micro-clip)
+    if (this.anim === 'IDLE_SIT' && this.earTwitchRemainingMs > 0) {
+      const earClip = PERSIAN_CLIPS.EAR_TWITCH;
+      this.earTwitchRemainingMs = Math.max(
+        0,
+        this.earTwitchRemainingMs - clampedDt,
+      );
+      this.frameElapsedMs += clampedDt;
+      while (this.frameElapsedMs >= earClip.frameDurationMs) {
+        this.frameElapsedMs -= earClip.frameDurationMs;
+        if (this.frameIndex + 1 < earClip.frames.length) {
+          this.frameIndex++;
+        }
+      }
+      if (this.earTwitchRemainingMs <= 0) {
         this.frameIndex = 0;
-      } else {
-        this.onOneShotComplete(nowMs);
-        break;
+        this.frameElapsedMs = 0;
+        this.nextEarTwitchMs = 5500 + this.rng() * 6500;
+      }
+    } else {
+      if (this.anim === 'IDLE_SIT' && !this.config.reducedMotion) {
+        this.nextEarTwitchMs -= clampedDt;
+      }
+      const def = MOCHI_ANIMS[this.anim];
+      const strokeActive = nowMs - this.activeStrokeAtMs < 350;
+      let speedMult = 1.0;
+      if (strokeActive && this.anim === 'PURR') speedMult = 1.45;
+      if (strokeActive && this.anim === 'BELLY_UP') speedMult = 1.65;
+
+      this.frameElapsedMs += clampedDt * speedMult;
+      const stepMs = def.frameMs;
+      while (this.frameElapsedMs >= stepMs) {
+        this.frameElapsedMs -= stepMs;
+        if (this.frameIndex + 1 < def.frames) {
+          this.frameIndex++;
+        } else if (def.loop) {
+          this.frameIndex = 0;
+        } else {
+          this.onOneShotComplete(nowMs);
+          break;
+        }
       }
     }
 
     this.stateElapsedMs += clampedDt;
 
+    // 2b. Timed EAT_TREAT completion (bowl 3500ms loop or dropped treat 1440ms loop)
+    if (this.anim === 'EAT_TREAT') {
+      if (this.eatingFromBowl) {
+        if (
+          !this.bowlEatMidpointFired &&
+          this.stateElapsedMs >= BOWL_EAT_MIDPOINT_MS
+        ) {
+          this.bowlEatMidpointFired = true;
+          this.bowlFoodLevel = Math.max(0, this.bowlFoodLevel - 25);
+          this.onBowlEatMidpoint?.(nowMs);
+        }
+        if (this.stateElapsedMs >= this.stateDurationMs) {
+          this.eatingFromBowl = false;
+          this.bowlEatMidpointFired = false;
+          this.needs.energy = clamp(this.needs.energy + 35, 0, 100);
+          this.needs.boredom = clamp(this.needs.boredom - 15, 0, 100);
+          this.lastFedAt = nowMs;
+          this.onBowlEatComplete?.({
+            energy: this.needs.energy,
+            boredom: this.needs.boredom,
+            lastFedAt: nowMs,
+          });
+          this.setAnim('PURR', 2200);
+          this.fx = {
+            key: 'heart',
+            untilMs: nowMs + 2600,
+            persistent: false,
+          };
+          this.playSfx('purr');
+        }
+      } else if (this.stateElapsedMs >= this.stateDurationMs) {
+        this.droppedTreat = null;
+        this.needs.affection = Math.max(0, this.needs.affection - 40);
+        this.fx = { key: 'heart', untilMs: nowMs + 2600, persistent: false };
+        this.setAnim('JUMP_JOY');
+        this.playSfx('hop');
+      }
+    }
+
     // 3. Advance physics & horizontal locomotion
-    this.updatePhysics(dtSec, clampedDt);
+    this.updatePhysics(dtSec, clampedDt, nowMs);
 
     // 4. Autonomy & idle sleep decisions
     this.updateAutonomy(nowMs, localHour);
@@ -887,16 +1266,26 @@ export class MochiPetEngine {
     this.needs.affection = clamp(this.needs.affection, 0, 100);
   }
 
-  private updatePhysics(dtSec: number, dtMs: number): void {
-    const [minX, maxX] = this.getRunwayBounds();
+  private updatePhysics(dtSec: number, dtMs: number, nowMs: number): void {
+    const [runwayMin, runwayMax] = this.getRunwayBounds();
+    const [patrolMin, patrolMax] = this.getActivePatrolBounds();
 
     // Gravity fall after scruff pickup release
     if (this.anim === 'FALL') {
       this.vy += GRAVITY_BASE_PX_S2 * this.config.scale * dtSec;
       this.liftY -= this.vy * dtSec;
+      if (this.fallTargetX !== null) {
+        const blend = clamp(dtSec * 8, 0, 1);
+        this.x = this.x + (this.fallTargetX - this.x) * blend;
+      }
       if (this.liftY <= 0) {
         this.liftY = 0;
         this.vy = 0;
+        if (this.fallTargetX !== null) {
+          this.x = this.fallTargetX;
+          this.dir = 1;
+          this.fallTargetX = null;
+        }
         this.setAnim('LAND');
       }
       return;
@@ -908,8 +1297,8 @@ export class MochiPetEngine {
       const t = clamp(this.pounceElapsedMs / this.pounceDurationMs, 0, 1);
       this.x = clamp(
         this.pounceStartX + (this.pounceTargetX - this.pounceStartX) * t,
-        minX,
-        maxX,
+        patrolMin,
+        patrolMax,
       );
       this.liftY = 4 * 10 * this.config.scale * t * (1 - t);
       if (t >= 1) {
@@ -928,13 +1317,22 @@ export class MochiPetEngine {
         this.followTrotRemainingMs = Math.max(0, this.followTrotRemainingMs - dtMs);
       }
 
-      const speed = this.anim === 'TROT' ? TROT_SPEED_PX_S : WALK_SPEED_PX_S;
-      const activityMult =
-        this.config.activityLevel === 'hyper'
+      const speed = this.yieldingToChat
+        ? YIELD_TROT_SPEED_PX_S
+        : this.anim === 'TROT'
+          ? TROT_SPEED_PX_S
+          : WALK_SPEED_PX_S;
+      const activityMult = this.yieldingToChat
+        ? 1.0
+        : this.config.activityLevel === 'hyper'
           ? 1.18
           : this.config.activityLevel === 'lazy'
             ? 0.85
             : 1.0;
+
+      const [minX, maxX] = this.yieldingToChat
+        ? [runwayMin, runwayMax]
+        : [patrolMin, patrolMax];
 
       if (this.walkTargetX !== null) {
         const dx = this.walkTargetX - this.x;
@@ -943,8 +1341,21 @@ export class MochiPetEngine {
           this.x = clamp(this.walkTargetX, minX, maxX);
           this.walkTargetX = null;
 
+          if (this.yieldingToChat) {
+            this.yieldingToChat = false;
+            this.dir = 1;
+            this.setAnim(this.streaming ? 'THINKING' : 'ATTENTIVE_CHAT');
+            return;
+          }
+
+          if (this.walkingToBowl) {
+            this.walkingToBowl = false;
+            this.startBowlEating(nowMs);
+            return;
+          }
+
           if (this.droppedTreat && Math.abs(this.droppedTreat.x - this.x) <= 20) {
-            this.setAnim('EAT_TREAT');
+            this.setAnim('EAT_TREAT', 1440);
             return;
           }
           if (this.followTrotRemainingMs <= 0) {
@@ -1014,7 +1425,11 @@ export class MochiPetEngine {
         this.playSfx('hop');
         break;
       case 'LAND':
-        if (this.gentleDrop) {
+        if (this.chatOpen) {
+          this.gentleDrop = false;
+          this.dir = 1;
+          this.setAnim(this.streaming ? 'THINKING' : 'ATTENTIVE_CHAT');
+        } else if (this.gentleDrop) {
           this.gentleDrop = false;
           this.setAnim('PURR');
           this.playSfx('purr');
@@ -1043,14 +1458,18 @@ export class MochiPetEngine {
   }
 
   private updateAutonomy(nowMs: number, localHour: number): void {
-    // Never interrupt held, falling, streaming, eating, or one-shot transitions
+    // Never interrupt held, falling, streaming, eating, chat-yielding, or one-shot transitions
     const def = MOCHI_ANIMS[this.anim];
     if (
       !def.loop ||
       this.anim === 'HELD' ||
       this.anim === 'FALL' ||
       this.anim === 'THINKING' ||
-      this.droppedTreat !== null
+      this.anim === 'EAT_TREAT' ||
+      this.droppedTreat !== null ||
+      this.yieldingToChat ||
+      this.walkingToBowl ||
+      this.eatingFromBowl
     ) {
       return;
     }
@@ -1093,8 +1512,44 @@ export class MochiPetEngine {
       return;
     }
 
+    // Autonomous walk-to-bowl hunger check while awake & idle
+    if (
+      (this.anim === 'IDLE_SIT' || this.anim === 'LOAF') &&
+      !this.config.stayHere &&
+      this.bowlFoodLevel > 0
+    ) {
+      const hungryByEnergy = this.needs.energy <= AUTO_HUNGER_ENERGY_THRESHOLD;
+      const hungryByClock =
+        this.lastFedAt !== null
+          ? nowMs - this.lastFedAt >= AUTO_HUNGER_INTERVAL_MS
+          : nowMs - this.sessionStartMs >= AUTO_HUNGER_INTERVAL_MS;
+      if (hungryByEnergy || hungryByClock) {
+        this.walkToBowlAndEat(this.bowlX, this.bowlWidth, 'auto', nowMs);
+        return;
+      }
+    }
+
+    // Occasional ambient EAR_TWITCH micro-clip during IDLE_SIT
+    if (
+      this.anim === 'IDLE_SIT' &&
+      !this.config.reducedMotion &&
+      this.earTwitchRemainingMs <= 0 &&
+      this.nextEarTwitchMs <= 0
+    ) {
+      const earClip = PERSIAN_CLIPS.EAR_TWITCH;
+      this.earTwitchRemainingMs = earClip.frames.length * earClip.frameDurationMs;
+      this.nextEarTwitchMs = 5500 + this.rng() * 6500;
+      this.frameIndex = 0;
+      this.frameElapsedMs = 0;
+      return;
+    }
+
     // Slow blink during IDLE_SIT every 3-6s
-    if (this.anim === 'IDLE_SIT' && this.stateElapsedMs >= this.nextBlinkMs) {
+    if (
+      this.anim === 'IDLE_SIT' &&
+      this.earTwitchRemainingMs <= 0 &&
+      this.stateElapsedMs >= this.nextBlinkMs
+    ) {
       this.setAnim('BLINK');
       return;
     }
@@ -1278,8 +1733,29 @@ export class MochiPetEngine {
       bus.on('mochi:chat-state', ({ open }) => {
         this.setChatState(open);
       }),
-      bus.on('mochi:feed-treat', ({ x }) => {
-        this.dropTreat(x);
+      bus.on('mochi:chat-rect', (rect) => {
+        this.setChatRect(rect);
+      }),
+      bus.on('mochi:bowl-state', (payload) => {
+        this.setBowlState({
+          x: payload.x,
+          width: this.bowlWidth,
+          foodLevel: payload.foodLevel,
+        });
+      }),
+      bus.on('mochi:feed-treat', (payload) => {
+        if (
+          (payload.source === 'bowl' || payload.source === 'button') &&
+          this.bowlFoodLevel > 0
+        ) {
+          this.walkToBowlAndEat(
+            payload.x ?? this.bowlX,
+            this.bowlWidth,
+            payload.source,
+          );
+        } else {
+          this.dropTreat(payload.x);
+        }
       }),
     ];
 

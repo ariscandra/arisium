@@ -218,6 +218,9 @@ async function run() {
       data: { ...emptyData, pins: [basePin] },
     });
     assert.equal(valid.success, true);
+    if (valid.success) {
+      assert.equal(valid.data.data.pins[0]?.shellColor, null);
+    }
 
     const jsUrl = workspaceBackupSchema.safeParse({
       version: 1,

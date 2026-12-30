@@ -8,6 +8,7 @@ import {
   Columns3,
   ExternalLink,
   FileText,
+  Globe,
   Keyboard,
   LayoutGrid,
   MessageSquare,
@@ -19,13 +20,20 @@ import {
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { getHost } from '@/components/desk/pin-utils';
+import { SearchEngineIcon } from '@/components/search/SearchEngineIcon';
 import { useWorkspaceOverlays } from '@/components/shell/WorkspaceOverlayContext';
+import { GlideHighlightList } from '@/components/ui/GlideHighlightList';
 import { db } from '@/lib/db/dexie';
 import { mutateLocal } from '@/lib/db/mutations';
 import { formatShortcut, useIsMac } from '@/lib/hooks/use-hotkey';
 import { workspaceBus } from '@/lib/mochi/events';
+import {
+  buildSearchUrl,
+  getSearchEngineDef,
+  parseSearchInput,
+} from '@/lib/search/engines';
 import { isSafeHttpUrl } from '@/lib/sync/schemas';
-import type { PinnedSite } from '@/lib/types';
+import type { PinnedSite, SearchEngineId } from '@/lib/types';
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -33,10 +41,10 @@ export interface CommandPaletteProps {
 }
 
 const ITEM_CLASS =
-  'flex h-9 cursor-pointer select-none items-center justify-between gap-3 rounded-[6px] px-2.5 text-[13px] font-medium text-[var(--ink-secondary)] outline-none data-[selected=true]:bg-[rgba(239,184,104,0.12)] data-[selected=true]:text-[var(--ink-primary)]';
+  'relative z-[1] flex h-9 cursor-pointer select-none items-center justify-between gap-3 rounded-[6px] px-2.5 text-[13px] font-medium text-[var(--ink-secondary)] outline-none data-[selected=true]:text-[var(--ink-primary)]';
 
 const GROUP_CLASS =
-  '[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pt-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:tracking-[0.07em] [&_[cmdk-group-heading]]:text-[var(--ink-muted)] [&_[cmdk-group-heading]]:uppercase';
+  '[&_[cmdk-group-heading]]:font-pixel [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pt-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-[10px] [&_[cmdk-group-heading]]:leading-[1.2] [&_[cmdk-group-heading]]:font-normal [&_[cmdk-group-heading]]:tracking-[0.06em] [&_[cmdk-group-heading]]:text-[var(--ink-muted)] [&_[cmdk-group-heading]]:uppercase';
 
 export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const router = useRouter();
@@ -45,7 +53,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const [search, setSearch] = useState('');
 
   const indexData = useLiveQuery(async () => {
-    const [pins, documents, notes, tasks] = await Promise.all([
+    const [pins, documents, notes, tasks, mochiState] = await Promise.all([
       db.pins
         .orderBy('sortOrder')
         .filter((item) => item.deletedAt === null)
@@ -53,6 +61,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
       db.documents.filter((item) => item.deletedAt === null).toArray(),
       db.notes.filter((item) => item.deletedAt === null).toArray(),
       db.tasks.filter((item) => item.deletedAt === null).toArray(),
+      db.mochiState.get('singleton'),
     ]);
 
     documents.sort(
@@ -61,11 +70,30 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     notes.sort((a, b) => b.updatedAt - a.updatedAt);
     tasks.sort((a, b) => b.updatedAt - a.updatedAt);
 
-    return { pins, documents, notes, tasks };
+    return { pins, documents, notes, tasks, mochiState };
   }, []);
 
   const hasQuery = search.trim().length > 0;
   const maxPerGroup = hasQuery ? 20 : 5;
+
+  const defaultEngine: SearchEngineId =
+    indexData?.mochiState?.searchEngine ?? 'duckduckgo';
+  const customSearchUrl = indexData?.mochiState?.searchCustomUrl ?? null;
+  const parsedWebSearch = parseSearchInput(
+    search,
+    defaultEngine,
+    customSearchUrl,
+  );
+  const webEngineDef = getSearchEngineDef(parsedWebSearch.engine);
+  const webSearchTargetUrl = parsedWebSearch.directUrl
+    ? parsedWebSearch.directUrl
+    : parsedWebSearch.query
+      ? buildSearchUrl(
+          parsedWebSearch.query,
+          parsedWebSearch.engine,
+          customSearchUrl,
+        )
+      : null;
 
   const pins = indexData?.pins.slice(0, maxPerGroup) ?? [];
   const documents = indexData?.documents.slice(0, maxPerGroup) ?? [];
@@ -104,8 +132,8 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
       onOpenChange={handleOpenChange}
       label="Command palette"
       loop
-      overlayClassName="fixed inset-0 z-[var(--z-modal)] bg-[rgba(10,13,20,0.62)] backdrop-blur-[2px]"
-      contentClassName="fixed top-[18vh] left-1/2 z-[var(--z-modal)] w-[min(560px,calc(100vw-32px))] -translate-x-1/2 overflow-hidden rounded-[12px] border border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-[0_20px_48px_rgba(4,7,13,0.65)] outline-none"
+      overlayClassName="fixed inset-0 z-[var(--z-modal)] bg-[rgba(0,0,0,0.72)] backdrop-blur-[2px]"
+      contentClassName="fixed top-[18vh] left-1/2 z-[var(--z-modal)] w-[min(560px,calc(100vw-32px))] -translate-x-1/2 overflow-hidden rounded-[12px] border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] text-[var(--ink-primary)] shadow-[0_20px_48px_rgba(0,0,0,0.78)] backdrop-blur-xl outline-none"
     >
       <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-3.5">
         <Search
@@ -129,12 +157,60 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         data-lenis-prevent
         className="max-h-[min(380px,55vh)] overflow-y-auto px-2 pb-2"
       >
-        <Command.Empty className="px-3 py-8 text-center text-[13px] text-[var(--ink-muted)]">
+        <GlideHighlightList observeSelectionAttr="data-selected">
+        {hasQuery && webSearchTargetUrl ? (
+          <Command.Group forceMount heading="WEB SEARCH" className={GROUP_CLASS}>
+            <Command.Item
+              forceMount
+              data-glide-item
+              value={`web-search ${search}`}
+              onSelect={() =>
+                runAndClose(() => {
+                  if (!isSafeHttpUrl(webSearchTargetUrl)) return;
+                  window.open(
+                    webSearchTargetUrl,
+                    '_blank',
+                    'noopener,noreferrer',
+                  );
+                })
+              }
+              className={ITEM_CLASS}
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                {parsedWebSearch.directUrl ? (
+                  <Globe
+                    size={14}
+                    strokeWidth={1.85}
+                    className="shrink-0 text-[var(--accent-lamp)]"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <SearchEngineIcon
+                    engine={parsedWebSearch.engine}
+                    size={15}
+                    className="shrink-0"
+                  />
+                )}
+                <span className="truncate">
+                  {parsedWebSearch.directUrl
+                    ? `Open ${parsedWebSearch.directUrl}`
+                    : `Search ${webEngineDef.label} for "${parsedWebSearch.query}"`}
+                </span>
+              </span>
+              <span className="tnum shrink-0 font-mono text-[11px] text-[var(--ink-muted)]">
+                New tab
+              </span>
+            </Command.Item>
+          </Command.Group>
+        ) : null}
+
+        <Command.Empty className="px-3 py-6 text-center text-[13px] text-[var(--ink-muted)]">
           No matching items on your desk.
         </Command.Empty>
 
         <Command.Group heading="ACTIONS" className={GROUP_CLASS}>
           <Command.Item
+            data-glide-item
             value="New note action"
             keywords={['create', 'write', 'sheet']}
             onSelect={() => runAndClose(() => router.push('/notes?new=1'))}
@@ -147,6 +223,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
           </Command.Item>
 
           <Command.Item
+            data-glide-item
             value="New task action"
             keywords={['todo', 'kanban', 'board']}
             onSelect={() => runAndClose(() => router.push('/board?new=1'))}
@@ -159,6 +236,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
           </Command.Item>
 
           <Command.Item
+            data-glide-item
             value="Pin website action"
             keywords={['add', 'bookmark', 'game', 'cartridge', 'folder']}
             onSelect={() => runAndClose(() => router.push('/?pin=1'))}
@@ -171,6 +249,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
           </Command.Item>
 
           <Command.Item
+            data-glide-item
             value="Import file action"
             keywords={['upload', 'epub', 'docx', 'html', 'markdown', 'book']}
             onSelect={() => runAndClose(() => router.push('/library?import=1'))}
@@ -183,6 +262,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
           </Command.Item>
 
           <Command.Item
+            data-glide-item
             value="Open Mochi chat action"
             keywords={['assistant', 'ai', 'pet', 'cat', 'brainstorm', 'tidy']}
             onSelect={() =>
@@ -205,6 +285,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
           </Command.Item>
 
           <Command.Item
+            data-glide-item
             value="Shortcut sheet action"
             keywords={['keyboard', 'hotkeys', 'keys', 'help']}
             onSelect={() => runAndClose(openShortcutSheet)}
@@ -220,6 +301,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
 
         <Command.Group heading="ROOMS" className={GROUP_CLASS}>
           <Command.Item
+            data-glide-item
             value="Study desk room"
             keywords={['home', 'pins', 'games']}
             onSelect={() => runAndClose(() => router.push('/'))}
@@ -232,6 +314,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
           </Command.Item>
 
           <Command.Item
+            data-glide-item
             value="Reading library room"
             keywords={['books', 'fics', 'reader']}
             onSelect={() => runAndClose(() => router.push('/library'))}
@@ -244,6 +327,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
           </Command.Item>
 
           <Command.Item
+            data-glide-item
             value="Notes studio room"
             keywords={['markdown', 'journal', 'writing']}
             onSelect={() => runAndClose(() => router.push('/notes'))}
@@ -256,6 +340,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
           </Command.Item>
 
           <Command.Item
+            data-glide-item
             value="Study board room"
             keywords={['kanban', 'tasks', 'calendar']}
             onSelect={() => runAndClose(() => router.push('/board'))}
@@ -268,6 +353,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
           </Command.Item>
 
           <Command.Item
+            data-glide-item
             value="Settings room"
             keywords={['preferences', 'sync', 'backup', 'calendar']}
             onSelect={() => runAndClose(() => router.push('/settings'))}
@@ -287,6 +373,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
               return (
                 <Command.Item
                   key={pin.id}
+                  data-glide-item
                   value={`pin ${pin.id} ${pin.title} ${host}`}
                   keywords={[pin.category, host]}
                   onSelect={() => handleOpenPin(pin)}
@@ -315,6 +402,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
             {documents.map((doc) => (
               <Command.Item
                 key={doc.id}
+                data-glide-item
                 value={`library ${doc.id} ${doc.title} ${doc.author ?? ''}`}
                 keywords={doc.tags}
                 onSelect={() =>
@@ -344,6 +432,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
             {notes.map((note) => (
               <Command.Item
                 key={note.id}
+                data-glide-item
                 value={`note ${note.id} ${note.title} ${note.contentMarkdown.slice(0, 300)}`}
                 keywords={[note.kind, ...note.tags]}
                 onSelect={() => runAndClose(() => router.push(`/notes/${note.id}`))}
@@ -371,6 +460,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
             {tasks.map((task) => (
               <Command.Item
                 key={task.id}
+                data-glide-item
                 value={`task ${task.id} ${task.title} ${task.columnId}`}
                 keywords={task.tags}
                 onSelect={() =>
@@ -398,6 +488,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
             ))}
           </Command.Group>
         ) : null}
+        </GlideHighlightList>
       </Command.List>
 
       <footer className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3.5 py-2 text-[11.5px] text-[var(--ink-muted)]">

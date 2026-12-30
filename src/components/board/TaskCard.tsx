@@ -166,64 +166,66 @@ function TaskCardBody({
 
   return (
     <div
-      className={`relative rounded-[7px] border bg-[var(--bg-surface)] px-[14px] pt-[15px] pb-[12px] transition-[border-color,background-color] duration-150 ${
+      className={`kanban-card-surface relative rounded-[7px] border bg-[var(--bg-desk)] px-[14px] pt-[15px] pb-[12px] ${
         isHigh ? 'border-l-[3px] border-l-[var(--state-danger)]' : ''
       } ${
         isOverlay
-          ? 'border-[var(--border-warm)] shadow-[0_14px_28px_rgba(4,6,12,0.55)]'
+          ? ''
           : isPulsing
-            ? 'border-[var(--border-warm)] ring-2 ring-[rgba(239,184,104,0.35)]'
+            ? 'border-[var(--border-warm)] ring-2 ring-[rgba(242,184,102,0.35)]'
             : isFocused
               ? 'border-[var(--border-warm)]'
-              : 'border-[var(--border-default)] hover:border-[var(--border-warm)]'
+              : ''
       }`}
     >
-      {/* Brushed brass pin dot centered 4px from top edge */}
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute top-[4px] left-1/2 h-[6px] w-[6px] -translate-x-1/2 rounded-full bg-[var(--accent-lamp-deep)] shadow-[inset_0_1px_0_rgba(255,248,240,0.45),0_1px_2px_rgba(0,0,0,0.45)]"
-      />
+      <div className="kanban-card-content">
+        {/* Brushed brass pin dot centered 4px from top edge */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-[4px] left-1/2 h-[6px] w-[6px] -translate-x-1/2 rounded-full bg-[var(--accent-lamp-deep)] shadow-[inset_0_1px_0_rgba(255,248,240,0.45),0_1px_2px_rgba(0,0,0,0.45)]"
+        />
 
-      <p
-        title={task.title}
-        className={`line-clamp-3 text-[14.5px] leading-[1.45] font-medium ${
-          isDone
-            ? 'text-[var(--ink-muted)] line-through decoration-[var(--ink-muted)]'
-            : 'text-[var(--ink-primary)]'
-        }`}
-      >
-        {displayTitle}
-      </p>
+        <p
+          title={task.title}
+          className={`line-clamp-3 text-[14.5px] leading-[1.45] font-medium ${
+            isDone
+              ? 'text-[var(--ink-muted)] line-through decoration-[var(--ink-muted)]'
+              : 'text-[var(--ink-primary)]'
+          }`}
+        >
+          {displayTitle}
+        </p>
 
-      {(task.tags.length > 0 || dueBadge !== null) && (
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            {task.tags.slice(0, 3).map((tag) => (
-              <span
-                key={tag}
-                className="max-w-[120px] truncate rounded-[4px] bg-[var(--accent-collar)] px-1.5 py-0.5 text-[11px] leading-[1.2] font-medium text-[var(--ink-primary)]"
-              >
-                #{tag}
-              </span>
-            ))}
-          </div>
-
-          {dueBadge ? (
-            <div className="ml-auto flex shrink-0 items-center gap-1">
-              <span
-                className={`tnum font-mono text-[11.5px] leading-[1.25] ${dueColorClass}`}
-              >
-                {dueBadge.label}
-              </span>
-              <CalendarStatusGlyph
-                task={task}
-                onPushCalendar={onPushCalendar}
-                onOpenGoogleCalendar={onOpenGoogleCalendar}
-              />
+        {(task.tags.length > 0 || dueBadge !== null) && (
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              {task.tags.slice(0, 3).map((tag) => (
+                <span
+                  key={tag}
+                  className="max-w-[120px] truncate rounded-[4px] bg-[var(--accent-collar)] px-1.5 py-0.5 text-[11px] leading-[1.2] font-medium text-[var(--ink-primary)]"
+                >
+                  #{tag}
+                </span>
+              ))}
             </div>
-          ) : null}
-        </div>
-      )}
+
+            {dueBadge ? (
+              <div className="ml-auto flex shrink-0 items-center gap-1">
+                <span
+                  className={`tnum font-mono text-[11.5px] leading-[1.25] ${dueColorClass}`}
+                >
+                  {dueBadge.label}
+                </span>
+                <CalendarStatusGlyph
+                  task={task}
+                  onPushCalendar={onPushCalendar}
+                  onOpenGoogleCalendar={onOpenGoogleCalendar}
+                />
+              </div>
+            ) : null}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -231,8 +233,8 @@ function TaskCardBody({
 export function TaskCardOverlay({ task }: { task: Task }) {
   return (
     <div
-      style={{ transform: 'rotate(1.2deg) scale(1.02)' }}
-      className="pointer-events-none w-[280px] select-none sm:w-[300px]"
+      data-column-tone={task.columnId}
+      className="kanban-card kanban-card-overlay pointer-events-none w-[280px] select-none sm:w-[300px]"
     >
       <TaskCardBody
         task={task}
@@ -271,13 +273,17 @@ export function TaskCard({
       type: 'task',
       columnId: task.columnId,
     },
+    transition: {
+      duration: 460,
+      easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+    },
   });
 
-  const style: CSSProperties = {
+  const style = {
     transform: CSS.Transform.toString(transform),
     transition,
-    opacity: isDragging ? 0.35 : 1,
-  };
+    '--reveal-radius': '7px',
+  } as CSSProperties;
 
   const menuEntries: ContextMenuEntry[] = useMemo(() => {
     const calendarItem: ContextMenuEntry =
@@ -379,6 +385,9 @@ export function TaskCard({
         id={`task-card-${task.id}`}
         style={style}
         data-task-card="true"
+        data-column-tone={task.columnId}
+        data-reveal-card
+        data-reveal-dragging={isDragging ? 'true' : undefined}
         aria-label={task.title}
         onFocus={() => onFocus(task.id)}
         onMouseEnter={() => onFocus(task.id)}
@@ -392,7 +401,9 @@ export function TaskCard({
             onOpenDetails(task, false);
           }
         }}
-        className="cursor-pointer touch-none rounded-[7px] select-none transition-transform duration-[120ms] ease-[var(--ease-out-snappy)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] active:scale-[0.97]"
+        className={`kanban-card reveal-card touch-none rounded-[7px] select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] ${
+          isDragging ? 'is-placeholder' : ''
+        }`}
         {...attributes}
         {...listeners}
       >

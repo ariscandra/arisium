@@ -1,5 +1,6 @@
 'use client';
 
+import type { CSSProperties } from 'react';
 import Link from 'next/link';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Calendar, FileText } from 'lucide-react';
@@ -9,7 +10,10 @@ import {
   getShellVar,
   startOfTodayMs,
 } from '@/components/desk/pin-utils';
+import { RevealGrid } from '@/components/ui/RevealGrid';
 import { db } from '@/lib/db/dexie';
+
+const CHIP_REVEAL_STYLE = { '--reveal-radius': '6px' } as CSSProperties;
 
 export function GlanceStrip() {
   const glance = useLiveQuery(async () => {
@@ -61,22 +65,27 @@ export function GlanceStrip() {
   }
 
   return (
-    <section
+    <RevealGrid
+      as="section"
       aria-label="Resume and today"
-      className="flex min-h-[56px] flex-wrap items-center gap-3 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3.5 py-2.5"
+      className="grid grid-cols-1 gap-3 rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-glass)] p-2.5 backdrop-blur-md md:grid-cols-3"
     >
       {glance.resumeDoc ? (
         <Link
           href={`/library/${glance.resumeDoc.id}`}
-          className="inline-flex max-w-[360px] items-center gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[13px] text-[var(--ink-primary)] transition-[transform,border-color] duration-150 ease-[var(--ease-out-snappy)] hover:border-[var(--border-warm)] active:scale-[0.97]"
+          data-reveal-card
+          style={CHIP_REVEAL_STYLE}
+          className="reveal-card inline-flex min-w-0 items-center justify-between gap-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-desk)] px-3 py-2 text-[13px] text-[var(--ink-primary)] transition-[transform,border-color] duration-150 ease-[var(--ease-out-snappy)] hover:border-[var(--border-warm)] active:scale-[0.98]"
         >
-          <span
-            style={{ backgroundColor: getShellVar(glance.resumeDoc.coverAccent) }}
-            className="h-3.5 w-2.5 shrink-0 rounded-[2px] border border-[rgba(255,255,255,0.14)]"
-            aria-hidden="true"
-          />
-          <span className="truncate font-medium" title={glance.resumeDoc.title}>
-            Continue: {glance.resumeDoc.title}
+          <span className="flex min-w-0 items-center gap-2">
+            <span
+              style={{ backgroundColor: getShellVar(glance.resumeDoc.coverAccent) }}
+              className="h-3.5 w-2.5 shrink-0 rounded-[2px] border border-[rgba(255,255,255,0.14)]"
+              aria-hidden="true"
+            />
+            <span className="truncate font-medium" title={glance.resumeDoc.title}>
+              Continue: {glance.resumeDoc.title}
+            </span>
           </span>
           <span className="tnum shrink-0 font-mono text-[11.5px] font-medium text-[var(--ink-secondary)]">
             {Math.round(glance.resumeDoc.scrollProgress * 100)}%
@@ -87,16 +96,20 @@ export function GlanceStrip() {
       {glance.recentNote ? (
         <Link
           href={`/notes/${glance.recentNote.id}`}
-          className="inline-flex max-w-[320px] items-center gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[13px] text-[var(--ink-primary)] transition-[transform,border-color] duration-150 ease-[var(--ease-out-snappy)] hover:border-[var(--border-warm)] active:scale-[0.97]"
+          data-reveal-card
+          style={CHIP_REVEAL_STYLE}
+          className="reveal-card inline-flex min-w-0 items-center justify-between gap-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-desk)] px-3 py-2 text-[13px] text-[var(--ink-primary)] transition-[transform,border-color] duration-150 ease-[var(--ease-out-snappy)] hover:border-[var(--border-warm)] active:scale-[0.98]"
         >
-          <FileText
-            size={14}
-            strokeWidth={1.75}
-            className="shrink-0 text-[var(--ink-muted)]"
-            aria-hidden="true"
-          />
-          <span className="truncate font-medium" title={glance.recentNote.title}>
-            {glance.recentNote.title}
+          <span className="flex min-w-0 items-center gap-2">
+            <FileText
+              size={14}
+              strokeWidth={1.75}
+              className="shrink-0 text-[var(--ink-muted)]"
+              aria-hidden="true"
+            />
+            <span className="truncate font-medium" title={glance.recentNote.title}>
+              {glance.recentNote.title}
+            </span>
           </span>
           <span className="tnum shrink-0 font-mono text-[11.5px] text-[var(--ink-muted)]">
             {formatRelativeTime(glance.recentNote.updatedAt)}
@@ -107,7 +120,9 @@ export function GlanceStrip() {
       {hasDeadlines ? (
         <Link
           href="/board?filter=due"
-          className="inline-flex items-center gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[13px] text-[var(--ink-primary)] transition-[transform,border-color] duration-150 ease-[var(--ease-out-snappy)] hover:border-[var(--border-warm)] active:scale-[0.97]"
+          data-reveal-card
+          style={CHIP_REVEAL_STYLE}
+          className="reveal-card inline-flex min-w-0 items-center gap-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-desk)] px-3 py-2 text-[13px] text-[var(--ink-primary)] transition-[transform,border-color] duration-150 ease-[var(--ease-out-snappy)] hover:border-[var(--border-warm)] active:scale-[0.98]"
         >
           <Calendar
             size={14}
@@ -138,6 +153,6 @@ export function GlanceStrip() {
           </span>
         </Link>
       ) : null}
-    </section>
+    </RevealGrid>
   );
 }

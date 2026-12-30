@@ -89,7 +89,7 @@ export function SelectionPopover({
         left: `${state.left}px`,
         transform: 'translate(-50%, -100%)',
       }}
-      className="popover fixed z-[var(--z-popover)] inline-flex h-[32px] items-center gap-0.5 rounded-[8px] border border-[var(--border-default)] bg-[rgba(36,43,59,0.96)] px-1 shadow-[0_10px_28px_rgba(4,7,13,0.6)] backdrop-blur-md"
+      className="popover fixed z-[var(--z-popover)] inline-flex h-[32px] items-center gap-0.5 rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] px-1 shadow-[0_10px_28px_rgba(0,0,0,0.72)] backdrop-blur-md"
     >
       <button
         type="button"

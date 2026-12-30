@@ -134,7 +134,7 @@ export function SlashCommandMenu({
       role="listbox"
       aria-label="Insert block"
       style={{ top: `${top}px`, left: `${left}px` }}
-      className="popover fixed z-[var(--z-popover)] w-[240px] overflow-hidden rounded-[8px] border border-[var(--border-default)] bg-[rgba(36,43,59,0.96)] p-1 shadow-[0_12px_32px_rgba(4,7,13,0.58)] backdrop-blur-md"
+      className="popover fixed z-[var(--z-popover)] w-[240px] overflow-hidden rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] p-1 shadow-[0_12px_32px_rgba(0,0,0,0.72)] backdrop-blur-md"
     >
       <div className="max-h-[280px] overflow-y-auto" data-lenis-prevent>
         {items.map((item, idx) => {

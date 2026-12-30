@@ -7,7 +7,7 @@ import { ENTITY_SCHEMAS } from '@/lib/sync/schemas';
  * protocols and reject `javascript:` or `data:` payloads during import.
  */
 export const workspaceBackupSchema = z.object({
-  version: z.literal(1),
+  version: z.union([z.literal(1), z.literal(2)]),
   exportedAt: z.number().int().nonnegative(),
   data: z.object({
     pins: z.array(ENTITY_SCHEMAS.pins),

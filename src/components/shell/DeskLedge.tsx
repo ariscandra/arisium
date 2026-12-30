@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import Image from 'next/image';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -10,12 +11,16 @@ import {
   FileText,
   LayoutGrid,
   Plus,
+  Settings,
 } from 'lucide-react';
 import { useWorkspaceOverlays } from '@/components/shell/WorkspaceOverlayContext';
+import { GlideHighlightList } from '@/components/ui/GlideHighlightList';
+import { AppTooltip, TooltipGroup } from '@/components/ui/Tooltip';
 import { db } from '@/lib/db/dexie';
 import { formatShortcut, useIsMac } from '@/lib/hooks/use-hotkey';
 import { workspaceBus } from '@/lib/mochi/events';
-import { MOCHI_ATLAS, MOCHI_FX } from '@/lib/mochi/sprite-manifest';
+import { renderPalFrameToDataUrl } from '@/lib/mochi/pal-baker';
+import { MOCHI_HEAD_16, PERSIAN_PALETTE } from '@/lib/mochi/persian-pal-data';
 
 const NAV_ITEMS = [
   { href: '/', label: 'Desk', icon: LayoutGrid },
@@ -23,8 +28,6 @@ const NAV_ITEMS = [
   { href: '/notes', label: 'Notes', icon: FileText },
   { href: '/board', label: 'Board', icon: Columns3 },
 ] as const;
-
-const NAV_GAP_PX = 4;
 
 function getActiveNavIndex(pathname: string): number {
   if (pathname === '/') return 0;
@@ -51,6 +54,32 @@ function getServerOnlineSnapshot() {
   return true;
 }
 
+function subscribeSmUp(cb: () => void) {
+  const mql = window.matchMedia('(min-width: 640px)');
+  mql.addEventListener('change', cb);
+  return () => mql.removeEventListener('change', cb);
+}
+
+function getSmUpSnapshot() {
+  return typeof window === 'undefined'
+    ? true
+    : window.matchMedia('(min-width: 640px)').matches;
+}
+
+function getServerSmUpSnapshot() {
+  return true;
+}
+
+const emptySubscribe = () => () => {};
+
+function getMochiHeadUrl(): string {
+  return renderPalFrameToDataUrl(MOCHI_HEAD_16, PERSIAN_PALETTE, 2);
+}
+
+function getServerMochiHeadUrl(): null {
+  return null;
+}
+
 export function DeskLedge() {
   const pathname = usePathname();
   const activeIndex = getActiveNavIndex(pathname);
@@ -59,7 +88,11 @@ export function DeskLedge() {
 
   const calendarMeta = useLiveQuery(() => db._syncMeta.get('calendarStatus'), []);
 
-  const [bowlEmpty, setBowlEmpty] = useState(false);
+  const mochiHeadUrl = useSyncExternalStore(
+    emptySubscribe,
+    getMochiHeadUrl,
+    getServerMochiHeadUrl,
+  );
   const [chatOpen, setChatOpen] = useState(
     () => workspaceBus.getSnapshot().chatOpen,
   );
@@ -73,6 +106,11 @@ export function DeskLedge() {
     subscribeOnline,
     getOnlineSnapshot,
     getServerOnlineSnapshot,
+  );
+  const isSmUp = useSyncExternalStore(
+    subscribeSmUp,
+    getSmUpSnapshot,
+    getServerSmUpSnapshot,
   );
 
   useEffect(() => {
@@ -93,26 +131,9 @@ export function DeskLedge() {
     };
   }, []);
 
-  const handleDropTreat = () => {
-    workspaceBus.emit('mochi:feed-treat', { source: 'bowl' });
-    setBowlEmpty(true);
-    window.setTimeout(() => {
-      setBowlEmpty(false);
-    }, 1400);
-  };
-
   const handleToggleMochi = () => {
     workspaceBus.emit('mochi:toggle-chat', { source: 'ledge' });
   };
-
-  const bowlSprite = bowlEmpty
-    ? MOCHI_FX.treat_bowl_empty
-    : MOCHI_FX.treat_bowl_full;
-  const bowlScale = 2; // Strictly 2x integer scale -> 32x32 CSS px
-  const bowlCellPx = MOCHI_ATLAS.fxCellSize * bowlScale;
-
-  const headSprite = MOCHI_FX.mochi_head;
-  const headCellPx = MOCHI_ATLAS.fxCellSize; // 16x16 crisp 1x pixel mark
 
   const calendarNeedsReconnect = calendarMeta?.value === 'reconnect_needed';
   const statusDotClass =
@@ -122,140 +143,161 @@ export function DeskLedge() {
         ? 'bg-[var(--state-warn)]'
         : 'bg-[var(--state-success)]';
 
-  const mochiTooltip = calendarNeedsReconnect
-    ? `Toggle Mochi chat (${formatShortcut('Mod+J', isMac)}) · Google Calendar needs reconnect`
+  const mochiTooltipText = calendarNeedsReconnect
+    ? 'Toggle Mochi chat · Calendar needs reconnect'
     : !isOnline
-      ? `Toggle Mochi chat (${formatShortcut('Mod+J', isMac)}) · Offline`
-      : `Toggle Mochi chat (${formatShortcut('Mod+J', isMac)})`;
+      ? 'Toggle Mochi chat · Offline'
+      : 'Toggle Mochi chat';
 
   return (
     <footer
-      className="desk-ledge fixed inset-x-0 bottom-0 z-[var(--z-ledge)] flex h-[52px] items-center justify-between px-3 sm:px-5"
+      className="desk-ledge fixed inset-x-0 bottom-0 z-[var(--z-ledge)] flex h-[var(--ledge-height)] items-center justify-between px-3 sm:px-5"
       aria-label="Study desk ledge"
     >
-      {/* Left Zone: Quiet Room Switcher with pure CSS translateX active bar */}
-      <nav aria-label="Workspace rooms" className="relative flex items-center gap-1">
-        {NAV_ITEMS.map(({ href, label, icon: Icon }, index) => {
-          const isActive = index === activeIndex;
-          return (
-            <Link
-              key={href}
-              href={href}
-              prefetch
-              aria-label={label}
-              aria-current={isActive ? 'page' : undefined}
-              style={{ width: 'var(--ledge-nav-w)' }}
-              className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-md px-1.5 text-[13px] font-medium whitespace-nowrap transition-[color,background-color,transform] duration-[120ms] ease-[var(--ease-out-snappy)] active:scale-[0.97] sm:px-2 ${
-                isActive
-                  ? 'text-[var(--ink-primary)]'
-                  : 'text-[var(--ink-secondary)] hover:bg-[rgba(244,239,230,0.06)] hover:text-[var(--ink-primary)]'
+      <TooltipGroup delay={300} closeDelay={80}>
+        {/* Left Zone: Pixel-Labeled Room Switcher with 1D Smooth Glide */}
+        <GlideHighlightList
+          as="nav"
+          restOnActive
+          glideRadius="4px"
+          aria-label="Workspace rooms"
+          className="flex items-center gap-1"
+        >
+          {NAV_ITEMS.map(({ href, label, icon: Icon }, index) => {
+            const isActive = index === activeIndex;
+            const linkEl = (
+              <Link
+                href={href}
+                prefetch
+                data-glide-item
+                aria-label={label}
+                aria-current={isActive ? 'page' : undefined}
+                className={`relative z-[1] inline-flex h-8 w-9 items-center justify-center gap-1.5 rounded-[4px] px-0 whitespace-nowrap transition-[color,background-color,transform] duration-[120ms] ease-[var(--ease-out-snappy)] active:scale-[0.97] sm:w-auto sm:px-2.5 ${
+                  isActive
+                    ? 'bg-[rgba(242,184,102,0.06)] text-[var(--ink-primary)]'
+                    : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                <Icon
+                  size={15}
+                  strokeWidth={1.75}
+                  className={
+                    isActive
+                      ? 'text-[var(--accent-lamp)]'
+                      : 'text-[var(--ink-muted)]'
+                  }
+                  aria-hidden="true"
+                />
+                <span className="font-pixel hidden text-[10px] leading-[1.2] tracking-[0.04em] sm:inline">
+                  {label}
+                </span>
+                {isActive ? (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute bottom-[2px] left-1/2 h-[2px] w-[4px] -translate-x-1/2 bg-[var(--accent-lamp)]"
+                  />
+                ) : null}
+              </Link>
+            );
+
+            return (
+              <AppTooltip
+                key={href}
+                content={label}
+                side="top"
+                disabled={isSmUp}
+              >
+                {linkEl}
+              </AppTooltip>
+            );
+          })}
+        </GlideHighlightList>
+
+        {/* Center Runway: Unobstructed obsidian-brass ledge for Mochi & free-standing Bowl */}
+        <div
+          className="pointer-events-none flex-1"
+          data-mochi-runway="true"
+          aria-hidden="true"
+        />
+
+        {/* Right Zone: Compact Icon-First Action Cluster */}
+        <div className="flex items-center gap-1.5">
+          <AppTooltip
+            content="Quick capture"
+            shortcut={formatShortcut('Alt+C', isMac)}
+            side="top"
+          >
+            <button
+              type="button"
+              onClick={toggleQuickCapture}
+              aria-expanded={quickCaptureOpen}
+              aria-label="Quick capture"
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-[5px] border transition-colors duration-150 active:scale-[0.97] ${
+                quickCaptureOpen
+                  ? 'border-[var(--border-warm)] bg-[var(--accent-lamp-soft)] text-[var(--accent-lamp)]'
+                  : 'border-[var(--border-subtle)] bg-[rgba(11,11,15,0.65)] text-[var(--ink-secondary)] hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)]'
               }`}
             >
-              <Icon
-                size={18}
-                strokeWidth={1.75}
-                className={`sm:h-[15px] sm:w-[15px] ${
-                  isActive ? 'text-[var(--accent-lamp)]' : 'text-[var(--ink-muted)]'
-                }`}
-                aria-hidden="true"
-              />
-              <span className="hidden sm:inline">{label}</span>
+              <Plus size={16} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </AppTooltip>
+
+          <AppTooltip
+            content="Desk settings"
+            shortcut={formatShortcut('Mod+,', isMac)}
+            side="top"
+          >
+            <Link
+              href="/settings"
+              aria-label="Desk settings"
+              aria-current={pathname === '/settings' ? 'page' : undefined}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-[5px] border transition-colors duration-150 active:scale-[0.97] ${
+                pathname === '/settings'
+                  ? 'border-[var(--border-warm)] bg-[var(--accent-lamp-soft)] text-[var(--accent-lamp)]'
+                  : 'border-[var(--border-subtle)] bg-[rgba(11,11,15,0.65)] text-[var(--ink-secondary)] hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)]'
+              }`}
+            >
+              <Settings size={15} strokeWidth={1.75} aria-hidden="true" />
             </Link>
-          );
-        })}
+          </AppTooltip>
 
-        <span
-          aria-hidden="true"
-          style={{
-            width: 'calc(var(--ledge-nav-w) - 12px)',
-            transform:
-              activeIndex >= 0
-                ? `translateX(calc(${activeIndex} * (var(--ledge-nav-w) + ${NAV_GAP_PX}px) + 6px))`
-                : 'translateX(0px)',
-            opacity: activeIndex >= 0 ? 1 : 0,
-            transition:
-              'transform 220ms var(--ease-in-out-move), opacity 150ms ease',
-          }}
-          className="pointer-events-none absolute -bottom-[7px] left-0 h-[2px] rounded-full bg-[var(--accent-lamp)]"
-        />
-      </nav>
-
-      {/* Center Runway: Unobstructed walnut bevel for MochiPetHost */}
-      <div
-        className="pointer-events-none flex-1"
-        data-mochi-runway="true"
-        aria-hidden="true"
-      />
-
-      {/* Right Zone: 32x32px pixel Treat Bowl, Quick Capture, Mochi Status Trigger */}
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          data-mochi-treat-bowl="true"
-          onClick={handleDropTreat}
-          title="Drop treat for Mochi"
-          aria-label="Drop treat for Mochi"
-          className="inline-flex h-[32px] w-[32px] items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[rgba(16,20,29,0.45)] transition-colors duration-150 hover:border-[var(--border-warm)] active:scale-[0.97]"
-        >
-          <span
-            aria-hidden="true"
-            className="pixel-art block h-[32px] w-[32px]"
-            style={{
-              backgroundImage: `url(${MOCHI_ATLAS.fxSrc})`,
-              backgroundSize: `${MOCHI_ATLAS.fxWidth * bowlScale}px ${MOCHI_ATLAS.fxHeight * bowlScale}px`,
-              backgroundPosition: `-${bowlSprite.startCol * bowlCellPx}px -${bowlSprite.row * bowlCellPx}px`,
-              backgroundRepeat: 'no-repeat',
-            }}
-          />
-        </button>
-
-        <button
-          type="button"
-          onClick={toggleQuickCapture}
-          aria-expanded={quickCaptureOpen}
-          title={`Quick capture (${formatShortcut('Alt+C', isMac)})`}
-          aria-label="Quick capture"
-          className={`inline-flex h-8 w-8 items-center justify-center rounded-md border transition-colors duration-150 active:scale-[0.97] ${
-            quickCaptureOpen
-              ? 'border-[var(--border-warm)] bg-[var(--accent-lamp-soft)] text-[var(--accent-lamp)]'
-              : 'border-[var(--border-subtle)] bg-[rgba(16,20,29,0.45)] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)]'
-          }`}
-        >
-          <Plus size={16} strokeWidth={1.75} aria-hidden="true" />
-        </button>
-
-        <button
-          type="button"
-          onClick={handleToggleMochi}
-          aria-expanded={chatOpen}
-          title={mochiTooltip}
-          aria-label="Toggle Mochi chat"
-          className={`inline-flex h-8 items-center gap-2 rounded-md border px-2.5 text-[13px] font-medium transition-colors duration-150 active:scale-[0.97] ${
-            chatOpen
-              ? 'border-[var(--border-warm)] bg-[var(--accent-lamp-soft)] text-[var(--ink-primary)]'
-              : 'border-[var(--border-subtle)] bg-[rgba(16,20,29,0.55)] text-[var(--ink-secondary)] hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)]'
-          }`}
-        >
-          <span
-            aria-hidden="true"
-            className="pixel-art block h-[16px] w-[16px] shrink-0"
-            style={{
-              backgroundImage: `url(${MOCHI_ATLAS.fxSrc})`,
-              backgroundSize: `${MOCHI_ATLAS.fxWidth}px ${MOCHI_ATLAS.fxHeight}px`,
-              backgroundPosition: `-${headSprite.startCol * headCellPx}px -${headSprite.row * headCellPx}px`,
-              backgroundRepeat: 'no-repeat',
-            }}
-          />
-          <span>Mochi</span>
-          <span
-            aria-hidden="true"
-            className={`h-1.5 w-1.5 rounded-full ${statusDotClass}`}
-          />
-          <kbd className="tnum hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-1 py-0.5 font-mono text-[11px] font-normal text-[var(--ink-muted)] sm:inline-block">
-            {formatShortcut('Mod+J', isMac)}
-          </kbd>
-        </button>
-      </div>
+          <AppTooltip
+            content={mochiTooltipText}
+            shortcut={formatShortcut('Mod+J', isMac)}
+            side="top"
+          >
+            <button
+              type="button"
+              onClick={handleToggleMochi}
+              aria-expanded={chatOpen}
+              aria-label="Toggle Mochi chat"
+              className={`relative inline-flex h-8 w-9 items-center justify-center rounded-[5px] border transition-colors duration-150 active:scale-[0.97] ${
+                chatOpen
+                  ? 'border-[var(--border-warm)] bg-[var(--accent-lamp-soft)]'
+                  : 'border-[var(--border-subtle)] bg-[rgba(11,11,15,0.72)] hover:border-[var(--border-warm)]'
+              }`}
+            >
+              {mochiHeadUrl ? (
+                <Image
+                  src={mochiHeadUrl}
+                  alt=""
+                  width={16}
+                  height={16}
+                  unoptimized
+                  aria-hidden="true"
+                  className="pixel-art block h-[16px] w-[16px] select-none"
+                />
+              ) : (
+                <span aria-hidden="true" className="block h-[16px] w-[16px]" />
+              )}
+              <span
+                aria-hidden="true"
+                className={`absolute right-1 bottom-1 h-[5px] w-[5px] ${statusDotClass}`}
+              />
+            </button>
+          </AppTooltip>
+        </div>
+      </TooltipGroup>
     </footer>
   );
 }

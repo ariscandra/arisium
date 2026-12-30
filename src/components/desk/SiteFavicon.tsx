@@ -1,7 +1,11 @@
 'use client';
 
 import { useState } from 'react';
-import { getHost, getMonogram, getShellVar } from '@/components/desk/pin-utils';
+import {
+  getHost,
+  getMonogram,
+  resolvePinShellValue,
+} from '@/components/desk/pin-utils';
 
 export interface SiteFaviconProps {
   url: string;
@@ -37,18 +41,19 @@ export function SiteFavicon({
   const showImage = Boolean(src) && erroredSrc !== src;
   const imageVisible = showImage && loadedSrc === src;
   const monogram = getMonogram(title, host);
-  const shellBg = getShellVar(accentColor);
+  const resolvedShell = resolvePinShellValue(accentColor, accentColor);
 
   return (
     <span
       style={{
         width: `${size}px`,
         height: `${size}px`,
-        backgroundColor: tone === 'paper' ? shellBg : 'var(--bg-elevated)',
+        backgroundColor: tone === 'paper' ? resolvedShell.fill : 'var(--bg-elevated)',
+        color: tone === 'paper' ? resolvedShell.inkOnShell : undefined,
       }}
       className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-[4px] border font-mono font-medium select-none ${
         tone === 'paper'
-          ? 'border-[rgba(27,24,21,0.16)] text-[var(--ink-primary)]'
+          ? 'border-[rgba(27,24,21,0.16)]'
           : 'border-[var(--border-subtle)] text-[var(--ink-secondary)]'
       }`}
       aria-hidden="true"

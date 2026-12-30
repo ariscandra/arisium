@@ -23,7 +23,6 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
-  serverExternalPackages: ['jsdom'],
   images: {
     unoptimized: true,
   },

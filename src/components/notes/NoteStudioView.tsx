@@ -61,17 +61,14 @@ function NoteEditorSession({
   const [binderOverride, setBinderOverride] = useState<boolean | null>(null);
   const binderCollapsed = binderOverride ?? isNarrow;
   const [mode, setMode] = useState<EditorMode>(defaultMode);
-  const [draftTitle, setDraftTitle] = useState<string | null>(null);
-  const [draftContent, setDraftContent] = useState<string | null>(null);
-  const [draftTags, setDraftTags] = useState<string[] | null>(null);
+  const [title, setTitle] = useState(note.title);
+  const [content, setContent] = useState(note.contentMarkdown);
+  const [tags, setTags] = useState<string[]>(note.tags);
+  const [externalRevision, setExternalRevision] = useState(0);
   const [tagDraft, setTagDraft] = useState('');
   const [addingTag, setAddingTag] = useState(false);
   const [selection, setSelection] = useState('');
   const [focusTrigger, setFocusTrigger] = useState(0);
-
-  const title = draftTitle ?? note.title;
-  const content = draftContent ?? note.contentMarkdown;
-  const tags = draftTags ?? note.tags;
 
   const [brainstormOpen, setBrainstormOpen] = useState(false);
   const [createTaskText, setCreateTaskText] = useState<string | null>(null);
@@ -87,6 +84,9 @@ function NoteEditorSession({
   const autoTidyRanRef = useRef(false);
   const flushEditorRef = useRef<(() => string) | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const noteRef = useRef<Note>(note);
+  const contentRef = useRef<string>(note.contentMarkdown);
+  const lastLocalSaveAtRef = useRef<number>(note.updatedAt);
   const pendingRef = useRef<{
     title: string;
     content: string;
@@ -101,6 +101,39 @@ function NoteEditorSession({
 
   const noteId = note.id;
 
+  useEffect(() => {
+    contentRef.current = content;
+  }, [content]);
+
+  // Apply genuine external updates (e.g. remote cloud sync) without echoing local saves.
+  useEffect(() => {
+    noteRef.current = note;
+    if (
+      note.updatedAt > lastLocalSaveAtRef.current &&
+      !pendingRef.current.dirty &&
+      note.contentMarkdown !== contentRef.current
+    ) {
+      queueMicrotask(() => {
+        if (
+          note.updatedAt <= lastLocalSaveAtRef.current ||
+          pendingRef.current.dirty ||
+          note.contentMarkdown === contentRef.current
+        ) {
+          return;
+        }
+        lastLocalSaveAtRef.current = note.updatedAt;
+        contentRef.current = note.contentMarkdown;
+        pendingRef.current.title = note.title;
+        pendingRef.current.content = note.contentMarkdown;
+        pendingRef.current.tags = note.tags;
+        setTitle(note.title);
+        setContent(note.contentMarkdown);
+        setTags(note.tags);
+        setExternalRevision((v) => v + 1);
+      });
+    }
+  }, [note]);
+
   const flushSave = useCallback(async () => {
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
@@ -113,6 +146,7 @@ function NoteEditorSession({
       latestEditorMd !== pendingRef.current.content
     ) {
       pendingRef.current.content = latestEditorMd;
+      contentRef.current = latestEditorMd;
       pendingRef.current.dirty = true;
     }
 
@@ -126,10 +160,11 @@ function NoteEditorSession({
     pendingRef.current.dirty = false;
 
     const nextWords = countWords(snapshot.content);
-    await mutateLocal('notes', noteId, (prev, now) => {
-      if (!prev) return note;
+    const saved = await mutateLocal('notes', noteId, (prev, now) => {
+      const base = prev ?? noteRef.current;
+      lastLocalSaveAtRef.current = Math.max(lastLocalSaveAtRef.current, now);
       return {
-        ...prev,
+        ...base,
         title: snapshot.title,
         contentMarkdown: snapshot.content,
         tags: snapshot.tags,
@@ -137,10 +172,8 @@ function NoteEditorSession({
         updatedAt: now,
       };
     });
-    setDraftTitle(null);
-    setDraftContent(null);
-    setDraftTags(null);
-  }, [noteId, note]);
+    lastLocalSaveAtRef.current = Math.max(lastLocalSaveAtRef.current, saved.updatedAt);
+  }, [noteId]);
 
   const scheduleSave = useCallback(() => {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -149,7 +182,7 @@ function NoteEditorSession({
     }, AUTOSAVE_DEBOUNCE_MS);
   }, [flushSave]);
 
-  // Flush pending edits on unmount.
+  // Flush pending edits only on note switch or unmount (never on autosave prop churn).
   useEffect(() => {
     const pendingBox = pendingRef;
     return () => {
@@ -167,9 +200,10 @@ function NoteEditorSession({
         };
         pending.dirty = false;
         void mutateLocal('notes', noteId, (prev, now) => {
-          if (!prev) return note;
+          const base = prev ?? noteRef.current;
+          lastLocalSaveAtRef.current = Math.max(lastLocalSaveAtRef.current, now);
           return {
-            ...prev,
+            ...base,
             title: snapshot.title,
             contentMarkdown: snapshot.content,
             tags: snapshot.tags,
@@ -179,7 +213,7 @@ function NoteEditorSession({
         });
       }
     };
-  }, [noteId, note]);
+  }, [noteId]);
 
   // Flush on page hide / tab close.
   useEffect(() => {
@@ -193,14 +227,15 @@ function NoteEditorSession({
   }, [flushSave]);
 
   const handleTitleChange = (next: string) => {
-    setDraftTitle(next);
+    setTitle(next);
     pendingRef.current.title = next;
     pendingRef.current.dirty = true;
     scheduleSave();
   };
 
   const handleContentChange = (next: string) => {
-    setDraftContent(next);
+    setContent(next);
+    contentRef.current = next;
     pendingRef.current.content = next;
     pendingRef.current.dirty = true;
     scheduleSave();
@@ -212,7 +247,7 @@ function NoteEditorSession({
     setAddingTag(false);
     if (!clean || tags.includes(clean)) return;
     const nextTags = [...tags, clean];
-    setDraftTags(nextTags);
+    setTags(nextTags);
     pendingRef.current.tags = nextTags;
     pendingRef.current.dirty = true;
     void flushSave();
@@ -220,7 +255,7 @@ function NoteEditorSession({
 
   const handleRemoveTag = (tagToRemove: string) => {
     const nextTags = tags.filter((t) => t !== tagToRemove);
-    setDraftTags(nextTags);
+    setTags(nextTags);
     pendingRef.current.tags = nextTags;
     pendingRef.current.dirty = true;
     void flushSave();
@@ -353,25 +388,32 @@ function NoteEditorSession({
   const handleAcceptTidy = async () => {
     const nextMd = tidyText.trim();
     if (!nextMd) return;
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
     const prevMd = content;
     const prevWords = countWords(prevMd);
     const nextWords = countWords(nextMd);
 
-    setDraftContent(nextMd);
+    setContent(nextMd);
+    contentRef.current = nextMd;
     pendingRef.current.content = nextMd;
     pendingRef.current.dirty = false;
+    setExternalRevision((v) => v + 1);
 
-    await mutateLocal('notes', noteId, (prev, now) => {
-      if (!prev) return note;
+    const saved = await mutateLocal('notes', noteId, (prev, now) => {
+      const base = prev ?? noteRef.current;
+      lastLocalSaveAtRef.current = Math.max(lastLocalSaveAtRef.current, now);
       return {
-        ...prev,
+        ...base,
         contentMarkdown: nextMd,
         previousTidyBackup: prevMd,
         wordCount: nextWords,
         updatedAt: now,
       };
     });
-    setDraftContent(null);
+    lastLocalSaveAtRef.current = Math.max(lastLocalSaveAtRef.current, saved.updatedAt);
 
     setTidyOpen(false);
     setTidyText('');
@@ -382,41 +424,51 @@ function NoteEditorSession({
     });
 
     undoToast('Markdown tidied.', async () => {
-      setDraftContent(prevMd);
+      setContent(prevMd);
+      contentRef.current = prevMd;
       pendingRef.current.content = prevMd;
       pendingRef.current.dirty = false;
-      await mutateLocal('notes', noteId, (prev, now) => {
-        if (!prev) return note;
+      setExternalRevision((v) => v + 1);
+      const restored = await mutateLocal('notes', noteId, (prev, now) => {
+        const base = prev ?? noteRef.current;
+        lastLocalSaveAtRef.current = Math.max(lastLocalSaveAtRef.current, now);
         return {
-          ...prev,
+          ...base,
           contentMarkdown: prevMd,
           wordCount: prevWords,
           updatedAt: now,
         };
       });
-      setDraftContent(null);
+      lastLocalSaveAtRef.current = Math.max(lastLocalSaveAtRef.current, restored.updatedAt);
     });
   };
 
   const handleRestoreBackup = async () => {
     if (!note.previousTidyBackup) return;
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
     const backup = note.previousTidyBackup;
     const backupWords = countWords(backup);
 
-    setDraftContent(backup);
+    setContent(backup);
+    contentRef.current = backup;
     pendingRef.current.content = backup;
     pendingRef.current.dirty = false;
+    setExternalRevision((v) => v + 1);
 
-    await mutateLocal('notes', noteId, (prev, now) => {
-      if (!prev) return note;
+    const saved = await mutateLocal('notes', noteId, (prev, now) => {
+      const base = prev ?? noteRef.current;
+      lastLocalSaveAtRef.current = Math.max(lastLocalSaveAtRef.current, now);
       return {
-        ...prev,
+        ...base,
         contentMarkdown: backup,
         wordCount: backupWords,
         updatedAt: now,
       };
     });
-    setDraftContent(null);
+    lastLocalSaveAtRef.current = Math.max(lastLocalSaveAtRef.current, saved.updatedAt);
 
     setTidyOpen(false);
     toast({ message: 'Pre-tidy backup restored.', tone: 'default' });
@@ -482,7 +534,7 @@ function NoteEditorSession({
   const liveWordCount = countWords(content);
 
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-[var(--bg-desk)]">
+    <div className="flex h-[calc(100dvh-var(--ledge-height))] w-full overflow-hidden bg-[var(--bg-desk)]">
       <NotesBinder
         notes={allNotes}
         activeNoteId={noteId}
@@ -630,6 +682,7 @@ function NoteEditorSession({
             value={content}
             onChange={handleContentChange}
             mode={mode}
+            externalRevision={externalRevision}
             measurePx={680}
             onSelectionChange={setSelection}
             onAskMochi={handleAskMochi}

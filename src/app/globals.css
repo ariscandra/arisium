@@ -1,83 +1,103 @@
 @import "tailwindcss";
 
 :root {
-  /* Nocturnal Room & Desk Surfaces (Cool Unlit Periphery -> Lit Desk) */
-  --bg-room: #10141D;              /* oklch(0.192 0.019 266.0) */
-  --bg-inset: #131722;             /* oklch(0.206 0.023 268.9) */
-  --bg-desk: #161B26;              /* oklch(0.222 0.023 265.6) */
-  --bg-surface: #1D2330;           /* oklch(0.256 0.026 265.3) */
-  --bg-elevated: #242B3B;          /* oklch(0.290 0.031 266.2) */
+  /* ── 1. OLED Room Void & Obsidian Surface Ladder ── */
+  --bg-room: #000000;
+  --bg-inset: #060608;
+  --bg-desk: #0B0B0F;
+  --bg-surface: #121217;
+  --bg-elevated: #191920;
 
-  /* Persistent Walnut Desk Ledge (Warm Architectural Grounding) */
-  --bg-ledge: #1C1714;             /* oklch(0.209 0.010 52.9) */
-  --bg-ledge-top: #2A221D;         /* oklch(0.259 0.015 53.9) */
-  --ledge-bevel-line: rgba(239, 184, 104, 0.24);
+  /* ── 2. Smoked Obsidian Translucent Glass (Over Animated Pixel Rooms) ── */
+  --bg-glass: rgba(11, 11, 15, 0.84);
+  --bg-glass-bar: rgba(6, 6, 9, 0.86);
+  --bg-glass-elevated: rgba(18, 18, 24, 0.92);
+  --glass-blur: blur(14px) saturate(118%);
+  --glass-blur-heavy: blur(20px) saturate(122%);
 
-  /* Nocturnal Ink (Warm Ivory, Zero Astigmatic Halation) */
-  --ink-primary: #F4EFE6;          /* oklch(0.954 0.013 82.4) */
-  --ink-secondary: #B8C3D6;        /* oklch(0.815 0.029 261.5) */
-  --ink-muted: #8E9CB4;            /* oklch(0.690 0.039 261.2) */
-  --ink-on-lamp: #15120E;          /* oklch(0.184 0.009 75.0) */
+  /* ── 3. Reworked Obsidian Pixel Desk Ledge (R16) ── */
+  --bg-ledge: #07070A;
+  --bg-ledge-top: #111116;
+  --ledge-bevel-line: rgba(242, 184, 102, 0.32);
+  --ledge-pixel-edge: #2A2520;
 
-  /* Signature Lamp & Structural Accents */
-  --accent-lamp: #EFB868;          /* oklch(0.817 0.117 75.2) */
-  --accent-lamp-hover: #F4C782;    /* oklch(0.854 0.101 77.5) */
-  --accent-lamp-deep: #BD8846;     /* oklch(0.666 0.105 70.2) */
-  --accent-lamp-soft: rgba(239, 184, 104, 0.13);
-  --accent-collar: #384868;        /* oklch(0.403 0.058 263.6) */
-  --accent-collar-hover: #485B80;  /* oklch(0.471 0.065 263.2) */
+  /* ── 4. Halation-Safe Nocturnal Ink Ladder ── */
+  --ink-primary: #ECE9E2;
+  --ink-secondary: #A8ABB6;
+  --ink-muted: #7E8391;
+  --ink-on-lamp: #0B0906;
 
-  /* Hairline Borders & Focus */
-  --border-subtle: rgba(184, 195, 214, 0.10);
-  --border-default: rgba(184, 195, 214, 0.17);
-  --border-warm: rgba(239, 184, 104, 0.30);
-  --border-focus: #EFB868;
+  /* ── 5. Warm Desk-Lamp & Structural Accents ── */
+  --accent-lamp: #F2B866;
+  --accent-lamp-hover: #F8CB84;
+  --accent-lamp-deep: #C48A3B;
+  --accent-lamp-soft: rgba(242, 184, 102, 0.13);
+  --accent-lamp-glow: rgba(242, 184, 102, 0.56);
+  --accent-collar: #2B364E;
+  --accent-collar-hover: #3B4968;
 
-  /* Semantic States (Evening-Muted Luminance) */
-  --state-success: #7EC699;        /* oklch(0.767 0.097 155.9) */
-  --state-success-bg: rgba(126, 198, 153, 0.12);
-  --state-info: #8AB4E8;           /* oklch(0.759 0.088 254.1) */
-  --state-info-bg: rgba(138, 180, 232, 0.12);
-  --state-warn: #EFB868;           /* oklch(0.817 0.117 75.2) */
-  --state-warn-bg: rgba(239, 184, 104, 0.14);
-  --state-danger: #E88383;         /* oklch(0.720 0.124 20.6) */
-  --state-danger-bg: rgba(232, 131, 131, 0.13);
+  /* ── 6. Crisp Hairline, Pixel & Focus Borders ── */
+  --border-subtle: rgba(236, 233, 226, 0.10);
+  --border-default: rgba(236, 233, 226, 0.18);
+  --border-interactive: #646876;
+  --border-warm: rgba(242, 184, 102, 0.50);
+  --border-pixel-outer: #4B4459;
+  --border-focus: rgba(242, 184, 102, 0.44);
 
-  /* Tactile Object Shells & Cartridge Label Paper */
-  --shell-sage: #476657;           /* oklch(0.481 0.044 163.3) */
-  --shell-indigo: #384868;         /* oklch(0.403 0.058 263.6) */
-  --shell-oxblood: #6D3A42;        /* oklch(0.415 0.072 10.7) */
-  --shell-ochre: #7A5B30;          /* oklch(0.494 0.072 73.8) */
-  --shell-teal: #365B65;           /* oklch(0.448 0.045 216.9) */
-  --shell-plum: #554263;           /* oklch(0.413 0.059 310.2) */
-  --label-paper: #E8E0D0;          /* oklch(0.909 0.023 84.6) */
-  --label-ink: #1B1815;            /* oklch(0.211 0.007 67.4) */
-  --label-muted: #554E45;          /* oklch(0.428 0.017 74.2) */
+  /* ── 7. Semantic States (OLED-Calibrated Luminance) ── */
+  --state-success: #74C992;
+  --state-success-bg: rgba(116, 201, 146, 0.13);
+  --state-info: #7EB4F0;
+  --state-info-bg: rgba(126, 180, 240, 0.13);
+  --state-warn: #F2B866;
+  --state-warn-bg: rgba(242, 184, 102, 0.14);
+  --state-danger: #EE7B7B;
+  --state-danger-bg: rgba(238, 123, 123, 0.14);
 
-  /* Localized Desk-Lamp Cone & Matte Micro-Grain */
-  --lamp-cone: radial-gradient(
-    ellipse 62% 44% at 20% 0%,
-    rgba(239, 184, 104, 0.10) 0%,
-    rgba(239, 184, 104, 0.03) 48%,
-    transparent 74%
-  );
-  --grain-overlay: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)'/%3E%3C/svg%3E");
+  /* ── 8. 10 Curated Pin & Cartridge Shell Swatches (R4) ── */
+  --shell-obsidian: #1C1D24;       --shell-obsidian-rim: #5E6274;       --shell-obsidian-shadow: #0F1015;
+  --shell-walnut: #3E2B20;         --shell-walnut-rim: #7A5844;         --shell-walnut-shadow: #261912;
+  --shell-amber: #6E4B1E;          --shell-amber-rim: #B8823B;          --shell-amber-shadow: #462E10;
+  --shell-terracotta: #6D3928;     --shell-terracotta-rim: #B56347;     --shell-terracotta-shadow: #452217;
+  --shell-oxblood: #642A33;        --shell-oxblood-rim: #A34D59;        --shell-oxblood-shadow: #3F181E;
+  --shell-sage: #2B4C3D;           --shell-sage-rim: #4E826A;           --shell-sage-shadow: #1A3026;
+  --shell-moss: #3F4B25;           --shell-moss-rim: #728546;           --shell-moss-shadow: #272F16;
+  --shell-teal: #214A54;           --shell-teal-rim: #3D8090;           --shell-teal-shadow: #132E35;
+  --shell-cobalt: #263B63;         --shell-cobalt-rim: #496AA6;         --shell-cobalt-shadow: #16243E;
+  --shell-plum: #472E5B;           --shell-plum-rim: #7C569C;           --shell-plum-shadow: #2D1C3B;
 
-  /* Layout & Z-Index Stacking Contract */
+  /* Backwards-compatible aliases for Pass 1 live data (D2) */
+  --shell-indigo: var(--shell-cobalt);
+  --shell-ochre: var(--shell-amber);
+
+  /* Matte Cartridge Sticker Label Paper */
+  --label-paper: #ECE6DA;
+  --label-ink: #12100E;
+  --label-muted: #4E4840;
+
+  /* ── 9. Pixel Scaling & Layout Safe Areas ── */
+  --px: 2px;
   --utility-height: 44px;
-  --ledge-height: 52px;
-  --bottom-safe-area: 108px;
-  --z-ambient: 0;
+  --ledge-height: 48px;
+  --mochi-ground-y: var(--ledge-height);
+  --bottom-safe-area: 112px;
+
+  /* ── 10. Z-Index Stacking Contract ── */
+  --z-sky: 0;
+  --z-scene: 1;
+  --z-ambient: 2;
   --z-content: 10;
   --z-sticky: 20;
   --z-ledge: 40;
   --z-mochi: 45;
+  --z-bubble: 48;
   --z-chat-drawer: 50;
   --z-popover: 60;
   --z-toast: 70;
   --z-modal: 80;
 
-  /* Motion Easing Vocabulary */
+  /* ── 11. Motion Easing Vocabulary ── */
+  --ease-glide: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-out-snappy: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-settle: cubic-bezier(0.35, 0, 0, 1);
   --ease-in-out-move: cubic-bezier(0.77, 0, 0.175, 1);
@@ -92,12 +112,14 @@
   --paper-secondary: #4A4136;
   --paper-muted: #5E5345;
   --paper-accent: #854C16;
-  --paper-border: rgba(35, 30, 24, 0.16);
+  --paper-border: rgba(35, 30, 24, 0.18);
+  box-shadow: 0 0 0 1px rgba(242, 184, 102, 0.18), 0 18px 48px rgba(0, 0, 0, 0.72);
 }
 
 @theme inline {
+  --font-pixel: var(--font-silkscreen), ui-monospace, monospace;
+  --font-sans: var(--font-geist), system-ui, -apple-system, sans-serif;
   --font-serif: var(--font-literata), Georgia, serif;
-  --font-sans: var(--font-source-sans), system-ui, -apple-system, sans-serif;
   --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace;
 
   --color-room: var(--bg-room);
@@ -126,12 +148,57 @@
 }
 
 html {
+  scrollbar-gutter: stable;
   background-color: var(--bg-room);
   color: var(--ink-primary);
   color-scheme: dark;
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/* Override Lenis overflow: clip so scrollbar-gutter: stable holds invariant width (R7) */
+html.lenis:not(.lenis-autoToggle).lenis-stopped {
+  overflow: hidden;
+}
+
+/* Custom thin 6px OLED-pixel scrollbar (R2) */
+@supports selector(::-webkit-scrollbar) {
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #2E313D;
+    border-radius: 1px;
+    border: 1px solid transparent;
+    background-clip: padding-box;
+    transition: background-color 140ms ease;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #6D5A42;
+  }
+
+  ::-webkit-scrollbar-thumb:active {
+    background: #F2B866;
+  }
+
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #3A3D4B transparent;
+  }
 }
 
 body {
@@ -141,9 +208,24 @@ body {
   margin: 0;
 }
 
-:focus-visible {
-  outline: 2px solid var(--border-focus);
-  outline-offset: 2px;
+@layer base {
+  :focus-visible {
+    outline: 1.5px solid rgba(242, 184, 102, 0.52);
+    outline-offset: 2px;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus-visible,
+  textarea:focus-visible,
+  [contenteditable="true"]:focus-visible,
+  .ProseMirror:focus-visible {
+    outline: none;
+  }
+}
+
+.font-pixel {
+  font-family: var(--font-pixel);
+  text-rendering: geometricPrecision;
+  font-synthesis: none;
 }
 
 .pixel-art {
@@ -153,6 +235,272 @@ body {
 
 .tnum {
   font-variant-numeric: tabular-nums;
+}
+
+/* ── Primitive A: DarkionAvey 1D Smooth Glide Pill (R19) ── */
+.glide-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  pointer-events: none;
+  box-sizing: border-box;
+  border-radius: var(--glide-radius, 6px);
+  background: rgba(242, 184, 102, 0.12);
+  border: 1px solid rgba(242, 184, 102, 0.28);
+  opacity: 0;
+  will-change: transform;
+  transition:
+    transform 180ms var(--ease-glide),
+    width 180ms var(--ease-glide),
+    height 180ms var(--ease-glide),
+    opacity 110ms ease,
+    background-color 110ms ease,
+    border-color 110ms ease;
+}
+
+.glide-pill[data-danger="true"] {
+  background: var(--state-danger-bg);
+  border-color: rgba(238, 123, 123, 0.34);
+}
+
+/* ── Primitive B: Fluent Reveal 2D Proximity Highlight (R19) ── */
+.reveal-card {
+  position: relative;
+  --rx: -999px;
+  --ry: -999px;
+  --reveal-opacity: 0;
+  --reveal-radius: inherit;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .reveal-card::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    border-radius: var(--reveal-radius);
+    padding: 1px;
+    pointer-events: none;
+    z-index: 2;
+    opacity: var(--reveal-opacity);
+    background: radial-gradient(
+      220px circle at var(--rx) var(--ry),
+      rgba(242, 184, 102, 0.68),
+      rgba(242, 184, 102, 0.16) 46%,
+      transparent 72%
+    );
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    transition: opacity 180ms ease;
+  }
+
+  .reveal-card::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: var(--reveal-radius);
+    pointer-events: none;
+    z-index: 1;
+    opacity: 0;
+    background: radial-gradient(
+      260px circle at var(--rx) var(--ry),
+      rgba(242, 184, 102, 0.085),
+      transparent 68%
+    );
+    transition: opacity 160ms ease-out;
+  }
+
+  .reveal-card:hover::after {
+    opacity: 1;
+  }
+}
+
+.reveal-card:focus-visible::before {
+  --rx: 50%;
+  --ry: 0%;
+  --reveal-opacity: 1;
+}
+
+/* ── Kanban Card Effects (Borrowed from inforsa_store: tone transition, hold wiggle, dashed slot, glide) ── */
+@property --card-tone {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #8E95A8;
+}
+
+.kanban-card[data-column-tone="todo"] {
+  --card-tone: #8E95A8;
+}
+
+.kanban-card[data-column-tone="in_progress"] {
+  --card-tone: #F2B866;
+}
+
+.kanban-card[data-column-tone="done"] {
+  --card-tone: #74C992;
+}
+
+.kanban-card {
+  cursor: grab;
+  transition:
+    --card-tone 460ms var(--ease-glide),
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.kanban-card-surface {
+  border-color: color-mix(in srgb, var(--card-tone) 24%, var(--border-subtle));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--card-tone) 10%, transparent);
+  transition:
+    --card-tone 460ms var(--ease-glide),
+    border-color 140ms ease,
+    box-shadow 140ms ease,
+    background-color 140ms ease;
+}
+
+.kanban-card:hover:not(.is-placeholder):not(.kanban-card-overlay) .kanban-card-surface {
+  border-color: color-mix(in srgb, var(--card-tone) 48%, var(--border-subtle));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--card-tone) 18%, transparent);
+}
+
+@keyframes kanban-card-hold {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-1.25px);
+  }
+  55% {
+    transform: translateX(1.25px);
+  }
+  80% {
+    transform: translateX(-0.6px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-board-sorting="true"] .kanban-card:not(.kanban-card-overlay) {
+    animation: none;
+  }
+
+  .kanban-card:hover:not(.is-placeholder):not(.kanban-card-overlay) {
+    animation: kanban-card-hold 0.48s ease-in-out 1;
+  }
+}
+
+.kanban-card.is-placeholder {
+  cursor: grabbing;
+}
+
+.kanban-card.is-placeholder .kanban-card-surface {
+  background: color-mix(in srgb, var(--card-tone) 8%, var(--bg-desk));
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--card-tone) 54%, var(--border-subtle));
+  box-shadow: inset 0 2px 0 color-mix(in srgb, var(--card-tone) 72%, transparent);
+}
+
+.kanban-card.is-placeholder .kanban-card-content {
+  visibility: hidden;
+}
+
+.kanban-card-overlay {
+  cursor: grabbing;
+}
+
+.kanban-card-overlay .kanban-card-surface {
+  border-color: color-mix(in srgb, var(--card-tone) 56%, var(--border-default));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--card-tone) 34%, transparent),
+    0 16px 32px rgba(0, 0, 0, 0.72);
+}
+
+/* ── Reworked 9-Slice Pixel Chat Box Frame (R17) ── */
+.pixel-chat-frame {
+  border-style: solid;
+  border-width: calc(var(--px) * 4);
+  border-image-source: url("/ui/chat-frame.png");
+  border-image-slice: 8 fill;
+  border-image-repeat: stretch;
+  image-rendering: pixelated;
+  background: rgba(8, 8, 12, 0.92);
+  backdrop-filter: var(--glass-blur-heavy);
+  box-shadow:
+    0 calc(var(--px) * -1) 0 0 #4B4459,
+    0 var(--px) 0 0 #4B4459,
+    calc(var(--px) * -1) 0 0 0 #4B4459,
+    var(--px) 0 0 0 #4B4459,
+    0 20px 48px rgba(0, 0, 0, 0.78);
+}
+
+/* ── Stepped Pixel Speech Bubble Chrome (R6) ── */
+.mochi-pixel-bubble {
+  --u: var(--px);
+  position: fixed;
+  z-index: var(--z-bubble);
+  max-width: min(260px, calc(100vw - 32px));
+  background: #09090D;
+  color: var(--ink-primary);
+  padding: 8px 10px;
+  box-shadow:
+    0 calc(var(--u) * -1) 0 0 #4B4459,
+    0 var(--u) 0 0 #4B4459,
+    calc(var(--u) * -1) 0 0 0 #4B4459,
+    var(--u) 0 0 0 #4B4459,
+    0 calc(var(--u) * -2) 0 0 #000000,
+    0 calc(var(--u) * 2) 0 0 #000000,
+    calc(var(--u) * -2) 0 0 0 #000000,
+    calc(var(--u) * 2) 0 0 0 #000000,
+    inset 0 var(--u) 0 0 rgba(242, 184, 102, 0.28);
+  transition: transform 140ms steps(3), opacity 120ms steps(2);
+}
+
+.mochi-pixel-bubble::after {
+  content: "";
+  position: absolute;
+  bottom: calc(var(--u) * -3);
+  left: var(--tail-x, 50%);
+  width: calc(var(--u) * 3);
+  height: calc(var(--u) * 3);
+  transform: translateX(-50%);
+  background:
+    linear-gradient(#09090D, #09090D) 0 0 / 100% var(--u) no-repeat,
+    linear-gradient(#4B4459, #4B4459) var(--u) var(--u) / var(--u) var(--u) no-repeat,
+    linear-gradient(#000000, #000000) var(--u) calc(var(--u) * 2) / var(--u) var(--u) no-repeat;
+}
+
+/* ── Animated Pixel Scenery Sprite-Strip Keyframes (R15) ── */
+@keyframes pixel-strip-2 {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-100%, 0, 0);
+  }
+}
+
+@keyframes pixel-strip-3 {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-100%, 0, 0);
+  }
+}
+
+@keyframes pixel-strip-4 {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-100%, 0, 0);
+  }
 }
 
 @keyframes toast-progress {
@@ -225,19 +573,27 @@ body {
   }
 }
 
-/* Responsive Desk Ledge room switcher pill width (40px icons <640px, 84px desktop) */
+/* Reworked Obsidian Pixel Desk Ledge (R16) */
 .desk-ledge {
-  --ledge-nav-w: 40px;
   view-transition-name: desk-ledge;
-  background: linear-gradient(180deg, var(--bg-ledge-top) 0%, var(--bg-ledge) 100%);
-  border-top: 1px solid var(--ledge-bevel-line);
-  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.35);
+  background-color: var(--bg-ledge);
+  box-shadow:
+    inset 0 1px 0 0 #000000,
+    inset 0 3px 0 0 rgba(92, 70, 45, 0.8),
+    inset 0 5px 0 0 #261E18;
 }
 
-@media (min-width: 640px) {
-  .desk-ledge {
-    --ledge-nav-w: 84px;
-  }
+.desk-ledge::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: calc(var(--px) * 6);
+  pointer-events: none;
+  border-top: calc(var(--px) * 6) solid transparent;
+  border-image-source: url("/ui/ledge-edge.png");
+  border-image-slice: 6 8 0 8 fill;
+  border-image-repeat: stretch;
+  image-rendering: pixelated;
 }
 
 .mochi-host {
@@ -268,7 +624,7 @@ body {
   object-fit: cover;
 }
 
-/* Keep persistent smoked-walnut DeskLedge and Mochi pinned and uninterrupted */
+/* Keep persistent obsidian pixel DeskLedge and Mochi pinned and uninterrupted */
 ::view-transition-group(desk-ledge),
 ::view-transition-old(desk-ledge),
 ::view-transition-new(desk-ledge),
@@ -283,7 +639,12 @@ body {
   inset: 0;
   pointer-events: none;
   z-index: var(--z-ambient);
-  background-image: var(--lamp-cone);
+  background: radial-gradient(
+    ellipse 64% 52% at 50% 42%,
+    rgba(0, 0, 0, 0.36) 0%,
+    rgba(0, 0, 0, 0.14) 58%,
+    rgba(0, 0, 0, 0.42) 100%
+  );
 }
 
 .room-ambient-grain {
@@ -291,9 +652,7 @@ body {
   inset: 0;
   pointer-events: none;
   z-index: var(--z-ambient);
-  background-image: var(--grain-overlay);
-  opacity: 0.025;
-  mix-blend-mode: overlay;
+  opacity: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -313,13 +672,39 @@ body {
   .view-canvas,
   .popover,
   .chat-drawer,
-  .toast {
-    transition: opacity 150ms ease !important;
+  .toast,
+  .mochi-pixel-bubble {
+    transition: opacity 140ms ease !important;
     transform: none !important;
+  }
+
+  .glide-pill {
+    transition: opacity 80ms ease !important;
+  }
+
+  .pixel-prop-anim {
+    animation: none !important;
+  }
+
+  .reveal-card::before,
+  .reveal-card::after {
+    display: none;
+  }
+
+  .reveal-card:hover {
+    border-color: var(--border-warm);
   }
 }
 
 @media (prefers-reduced-transparency: reduce) {
+  :root {
+    --bg-glass: #0B0B0F;
+    --bg-glass-bar: #060608;
+    --bg-glass-elevated: #191920;
+    --glass-blur: none;
+    --glass-blur-heavy: none;
+  }
+
   .context-menu,
   .chat-drawer,
   .studio-toolbar,
@@ -328,7 +713,8 @@ body {
   .top-utility-strip,
   .reader-bar,
   .chapter-drawer,
-  .task-inspector {
+  .task-inspector,
+  .desk-search-dropdown {
     backdrop-filter: none !important;
     background-color: var(--bg-elevated) !important;
   }
@@ -336,8 +722,18 @@ body {
 
 @media (prefers-contrast: more) {
   :root {
-    --border-subtle: rgba(244, 239, 230, 0.28);
-    --border-default: rgba(244, 239, 230, 0.48);
-    --border-warm: rgba(239, 184, 104, 0.62);
+    --border-subtle: rgba(236, 233, 226, 0.34);
+    --border-default: rgba(236, 233, 226, 0.56);
+    --border-interactive: #9498A8;
+    --border-warm: #F2B866;
+    --ink-muted: #A8ABB6;
+    --bg-glass: #0B0B0F;
+    --bg-glass-elevated: #191920;
+  }
+
+  .context-menu,
+  .chat-drawer,
+  .mochi-pixel-bubble {
+    backdrop-filter: none !important;
   }
 }

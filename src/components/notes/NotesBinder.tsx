@@ -20,6 +20,8 @@ import {
   AppContextMenu,
   type ContextMenuEntry,
 } from '@/components/ui/ContextMenu';
+import { GlideHighlightList } from '@/components/ui/GlideHighlightList';
+import { AppTooltip, TooltipGroup } from '@/components/ui/Tooltip';
 import { formatRelativeTime, copyTextToClipboard } from '@/components/desk/pin-utils';
 import { mutateLocal, restoreLocal, softDeleteLocal } from '@/lib/db/mutations';
 import { useToast } from '@/lib/hooks/use-toast';
@@ -287,7 +289,7 @@ export function NotesBinder({
   const renderNoteRow = (note: Note) => {
     const isActive = note.id === activeNoteId;
     const isRenaming = renamingId === note.id;
-    const excerpt = extractNoteExcerpt(note.contentMarkdown, 84);
+    const excerpt = extractNoteExcerpt(note.contentMarkdown, note.title, 84);
     const aiMark = hasAiMark(note);
 
     return (
@@ -295,6 +297,7 @@ export function NotesBinder({
         <div
           role="button"
           tabIndex={0}
+          data-glide-item
           onClick={() => {
             if (!isRenaming) router.push(`/notes/${note.id}`);
           }}
@@ -311,10 +314,10 @@ export function NotesBinder({
               void handleDeleteNote(note);
             }
           }}
-          className={`group relative min-h-[54px] cursor-pointer rounded-[6px] px-2.5 py-2 text-left transition-colors duration-[110ms] ${
+          className={`group relative z-[1] min-h-[54px] cursor-pointer rounded-[6px] px-2.5 py-2 text-left transition-colors duration-[110ms] ${
             isActive
-              ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)]'
-              : 'text-[var(--ink-secondary)] hover:bg-[rgba(29,35,48,0.55)] hover:text-[var(--ink-primary)]'
+              ? 'bg-[rgba(242,184,102,0.06)] text-[var(--ink-primary)]'
+              : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
           }`}
         >
           {isActive ? (
@@ -382,29 +385,37 @@ export function NotesBinder({
   const binderContent = (
     <aside
       aria-label="Notes binder"
-      className={`flex h-full w-[248px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-inset)] ${className}`}
+      className={`flex h-full min-h-full w-[248px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-inset)] ${className}`}
     >
       {/* Header */}
-      <div className="flex h-[48px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3">
-        <button
-          type="button"
-          onClick={onCreateNote}
-          className="inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-[6px] bg-[var(--accent-lamp)] px-2.5 text-[12.5px] font-semibold text-[var(--ink-on-lamp)] transition-[background-color,transform] duration-[110ms] hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
-        >
-          <Plus size={14} strokeWidth={2.2} aria-hidden="true" />
-          <span>New note</span>
-        </button>
+      <TooltipGroup>
+        <div className="flex h-[48px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3">
+          <AppTooltip content="New note" shortcut="N">
+            <button
+              type="button"
+              onClick={onCreateNote}
+              className="inline-flex h-7 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] bg-[var(--accent-lamp)] px-2.5 text-[12.5px] font-semibold text-[var(--ink-on-lamp)] transition-[background-color,transform] duration-[110ms] hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
+            >
+              <Plus size={14} strokeWidth={2.2} aria-hidden="true" />
+              <span>New note</span>
+            </button>
+          </AppTooltip>
 
-        <button
-          type="button"
-          onClick={onCollapse}
-          aria-label={`Toggle binder (${formatShortcut('mod+\\', isMac)})`}
-          title={`Toggle binder (${formatShortcut('mod+\\', isMac)})`}
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-[var(--ink-secondary)] transition-colors duration-[110ms] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
-        >
-          <PanelLeftClose size={15} strokeWidth={1.75} aria-hidden="true" />
-        </button>
-      </div>
+          <AppTooltip
+            content="Hide binder"
+            shortcut={formatShortcut('mod+\\', isMac)}
+          >
+            <button
+              type="button"
+              onClick={onCollapse}
+              aria-label="Hide binder"
+              className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-[var(--ink-secondary)] transition-colors duration-[110ms] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+            >
+              <PanelLeftClose size={15} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </AppTooltip>
+        </div>
+      </TooltipGroup>
 
       {/* Search & filters */}
       <div className="shrink-0 space-y-2 border-b border-[var(--border-subtle)] px-3 py-2.5">
@@ -482,33 +493,35 @@ export function NotesBinder({
       {/* Note list */}
       <div
         data-lenis-prevent
-        className="flex-1 space-y-4 overflow-y-auto px-2 py-2.5 pb-[var(--bottom-safe-area)]"
+        className="flex-1 overflow-y-auto px-2 py-2.5 pb-[var(--bottom-safe-area)]"
       >
-        {pinnedNotes.length > 0 ? (
-          <section className="space-y-1">
-            <h2 className="px-2 text-[11px] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase">
-              Pinned
-            </h2>
-            {pinnedNotes.map(renderNoteRow)}
-          </section>
-        ) : null}
+        <GlideHighlightList className="space-y-4">
+          {pinnedNotes.length > 0 ? (
+            <section className="space-y-1">
+              <h2 className="font-pixel px-2 text-[10px] leading-[1.2] font-normal tracking-[0.06em] text-[var(--ink-muted)] uppercase">
+                Pinned
+              </h2>
+              {pinnedNotes.map(renderNoteRow)}
+            </section>
+          ) : null}
 
-        {recentNotes.length > 0 ? (
-          <section className="space-y-1">
-            <h2 className="px-2 text-[11px] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase">
-              Recent
-            </h2>
-            {recentNotes.map(renderNoteRow)}
-          </section>
-        ) : null}
+          {recentNotes.length > 0 ? (
+            <section className="space-y-1">
+              <h2 className="font-pixel px-2 text-[10px] leading-[1.2] font-normal tracking-[0.06em] text-[var(--ink-muted)] uppercase">
+                Recent
+              </h2>
+              {recentNotes.map(renderNoteRow)}
+            </section>
+          ) : null}
 
-        {filteredNotes.length === 0 ? (
-          <p className="px-2 py-4 text-[12.5px] leading-[1.45] text-[var(--ink-muted)]">
-            {notes.length === 0
-              ? 'No notes yet. Press N or click New note to start a sheet.'
-              : 'No matching notes.'}
-          </p>
-        ) : null}
+          {filteredNotes.length === 0 ? (
+            <p className="px-2 py-4 text-[12.5px] leading-[1.45] text-[var(--ink-muted)]">
+              {notes.length === 0
+                ? 'No notes yet. Press N or click New note to start a sheet.'
+                : 'No matching notes.'}
+            </p>
+          ) : null}
+        </GlideHighlightList>
       </div>
     </aside>
   );
@@ -516,16 +529,16 @@ export function NotesBinder({
   return (
     <>
       {/* Desktop rail */}
-      <div className="hidden h-full lg:block">{binderContent}</div>
+      <div className="hidden min-h-0 self-stretch lg:flex">{binderContent}</div>
 
       {/* Overlay drawer below 1024px */}
       <div className="fixed inset-0 z-[35] flex lg:hidden">
         <div
           aria-hidden="true"
           onClick={onCollapse}
-          className="absolute inset-0 bg-[rgba(10,13,20,0.62)]"
+          className="absolute inset-0 bg-[rgba(0,0,0,0.72)]"
         />
-        <div className="relative z-10 h-full shadow-[0_12px_36px_rgba(4,7,13,0.65)]">
+        <div className="relative z-10 h-full shadow-[0_12px_36px_rgba(0,0,0,0.78)]">
           {binderContent}
         </div>
       </div>

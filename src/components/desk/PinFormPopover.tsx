@@ -4,7 +4,10 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
 import {
   DEFAULT_SHELL_COLOR,
-  SHELL_SWATCHES,
+  OLED_SHELL_SWATCHES,
+  getLegacyAccentForShell,
+  normalizeHexColor,
+  resolvePinShellValue,
   suggestTitleFromUrl,
   visualTypeForCategory,
 } from '@/components/desk/pin-utils';
@@ -17,6 +20,7 @@ export interface PinFormValues {
   title: string;
   category: PinCategory;
   accentColor: string;
+  shellColor: string | null;
   description: string | null;
 }
 
@@ -24,6 +28,7 @@ export interface PinFormPopoverProps {
   open: boolean;
   editingPin: PinnedSite | null;
   initialCategory?: PinCategory;
+  focusHexOnOpen?: boolean;
   onClose: () => void;
   onSubmit: (values: PinFormValues, editingPin: PinnedSite | null) => void;
 }
@@ -41,6 +46,7 @@ export function PinFormPopover({
   open,
   editingPin,
   initialCategory = 'dle',
+  focusHexOnOpen = false,
   onClose,
   onSubmit,
 }: PinFormPopoverProps) {
@@ -48,9 +54,10 @@ export function PinFormPopover({
 
   return (
     <PinFormDialog
-      key={editingPin?.id ?? `new-${initialCategory}`}
+      key={`${editingPin?.id ?? `new-${initialCategory}`}-${focusHexOnOpen ? 'hex' : 'url'}`}
       editingPin={editingPin}
       initialCategory={initialCategory}
+      focusHexOnOpen={focusHexOnOpen}
       onClose={onClose}
       onSubmit={onSubmit}
     />
@@ -60,11 +67,25 @@ export function PinFormPopover({
 function PinFormDialog({
   editingPin,
   initialCategory,
+  focusHexOnOpen,
   onClose,
   onSubmit,
-}: Omit<PinFormPopoverProps, 'open'> & { initialCategory: PinCategory }) {
+}: Omit<PinFormPopoverProps, 'open'> & {
+  initialCategory: PinCategory;
+  focusHexOnOpen: boolean;
+}) {
   usePauseLenis(true);
   const urlInputRef = useRef<HTMLInputElement>(null);
+  const hexInputRef = useRef<HTMLInputElement>(null);
+
+  const initialResolved = editingPin
+    ? resolvePinShellValue(editingPin.shellColor, editingPin.accentColor)
+    : resolvePinShellValue(
+        initialCategory === 'dle' ? DEFAULT_SHELL_COLOR : 'obsidian',
+      );
+  const initialShellValue =
+    initialResolved.id === 'custom' ? initialResolved.fill : initialResolved.id;
+
   const [url, setUrl] = useState(() => editingPin?.url ?? '');
   const [title, setTitle] = useState(() => editingPin?.title ?? '');
   const [titleTouched, setTitleTouched] = useState(() => Boolean(editingPin));
@@ -72,9 +93,9 @@ function PinFormDialog({
     const base = editingPin ? editingPin.category : initialCategory;
     return base === 'other' ? 'daily' : base;
   });
-  const [accentColor, setAccentColor] = useState<string>(
-    () => editingPin?.accentColor || DEFAULT_SHELL_COLOR,
-  );
+  const [shellColor, setShellColor] = useState<string>(initialShellValue);
+  const [hexInput, setHexInput] = useState<string>(initialResolved.fill);
+  const [hexError, setHexError] = useState<string | null>(null);
   const [description, setDescription] = useState(
     () => editingPin?.description ?? '',
   );
@@ -83,7 +104,12 @@ function PinFormDialog({
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
-      urlInputRef.current?.focus();
+      if (focusHexOnOpen) {
+        hexInputRef.current?.focus();
+        hexInputRef.current?.select();
+      } else {
+        urlInputRef.current?.focus();
+      }
     });
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -97,7 +123,39 @@ function PinFormDialog({
       cancelAnimationFrame(frame);
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [onClose]);
+  }, [focusHexOnOpen, onClose]);
+
+  const preview = resolvePinShellValue(shellColor, editingPin?.accentColor);
+
+  const handleSelectSwatch = (swatchId: string, swatchFill: string) => {
+    setShellColor(swatchId);
+    setHexInput(swatchFill);
+    setHexError(null);
+  };
+
+  const handleColorPickerChange = (rawHex: string) => {
+    const normalized = normalizeHexColor(rawHex);
+    if (!normalized) return;
+    setShellColor(normalized);
+    setHexInput(normalized);
+    setHexError(null);
+  };
+
+  const handleHexInputChange = (raw: string) => {
+    setHexInput(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setHexError('Enter a 6-digit hex color like #3B5B6E.');
+      return;
+    }
+    const normalized = normalizeHexColor(trimmed);
+    if (normalized) {
+      setShellColor(normalized);
+      setHexError(null);
+    } else {
+      setHexError('Enter a 6-digit hex color like #3B5B6E.');
+    }
+  };
 
   const handleUrlChange = (nextUrl: string) => {
     setUrl(nextUrl);
@@ -124,14 +182,29 @@ function PinFormDialog({
       setTitleError('Enter a title for this pin.');
       hasError = true;
     }
+    if (hexError) {
+      hasError = true;
+    }
     if (hasError) return;
+
+    const normalizedHex = normalizeHexColor(hexInput);
+    const finalShell =
+      OLED_SHELL_SWATCHES.some((s) => s.id === shellColor)
+        ? shellColor
+        : (normalizedHex ?? shellColor);
+
+    const legacyAccent = getLegacyAccentForShell(
+      finalShell,
+      editingPin?.accentColor ?? 'indigo',
+    );
 
     onSubmit(
       {
         url: trimmedUrl,
         title: trimmedTitle,
         category,
-        accentColor,
+        accentColor: legacyAccent,
+        shellColor: finalShell,
         description: description.trim() || null,
       },
       editingPin,
@@ -142,9 +215,12 @@ function PinFormDialog({
   const visualLabel =
     visualTypeForCategory(category) === 'cartridge' ? 'cartridge' : 'folder';
 
+  const swatchLabel =
+    OLED_SHELL_SWATCHES.find((s) => s.id === shellColor)?.label ?? preview.fill;
+
   return (
     <div
-      className="fixed inset-0 z-[var(--z-modal)] flex items-start justify-center bg-[rgba(10,13,20,0.62)] pt-[14vh] backdrop-blur-[2px]"
+      className="fixed inset-0 z-[var(--z-modal)] flex items-start justify-center bg-[rgba(0,0,0,0.72)] pt-[10vh] backdrop-blur-[2px]"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           onClose();
@@ -155,7 +231,7 @@ function PinFormDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="pin-form-title"
-        className="popover w-[min(400px,calc(100vw-32px))] rounded-[12px] border border-[var(--border-default)] bg-[var(--bg-elevated)] p-5 shadow-[0_20px_48px_rgba(4,7,13,0.65)]"
+        className="popover w-[min(420px,calc(100vw-32px))] rounded-[12px] border border-[var(--border-default)] bg-[var(--bg-elevated)] p-5 shadow-[0_20px_48px_rgba(0,0,0,0.72)]"
       >
         <div className="mb-4 flex items-center justify-between">
           <h2
@@ -168,7 +244,7 @@ function PinFormDialog({
             type="button"
             onClick={onClose}
             aria-label="Close pin form"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
+            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
           >
             <X size={15} strokeWidth={1.75} aria-hidden="true" />
           </button>
@@ -246,7 +322,7 @@ function PinFormDialog({
                     type="button"
                     aria-pressed={active}
                     onClick={() => setCategory(option.category)}
-                    className={`h-7 rounded-[6px] text-[12.5px] font-medium transition-colors duration-150 active:scale-[0.97] ${
+                    className={`h-7 cursor-pointer rounded-[6px] text-[12.5px] font-medium transition-colors duration-150 active:scale-[0.97] ${
                       active
                         ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-[inset_0_0_0_1px_var(--border-warm)]'
                         : 'text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]'
@@ -262,13 +338,19 @@ function PinFormDialog({
             </p>
           </div>
 
-          <div className="space-y-1.5">
-            <span className="block text-[12px] font-medium text-[var(--ink-secondary)]">
-              Shell color
-            </span>
-            <div className="flex items-center gap-2">
-              {SHELL_SWATCHES.map((swatch) => {
-                const active = accentColor === swatch.id;
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
+                Shell color
+              </span>
+              <span className="tnum font-mono text-[11px] text-[var(--ink-muted)]">
+                {swatchLabel}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-5 gap-2 sm:grid-cols-10 sm:gap-1.5">
+              {OLED_SHELL_SWATCHES.map((swatch) => {
+                const active = shellColor === swatch.id;
                 return (
                   <button
                     key={swatch.id}
@@ -276,17 +358,85 @@ function PinFormDialog({
                     aria-label={swatch.label}
                     aria-pressed={active}
                     title={swatch.label}
-                    onClick={() => setAccentColor(swatch.id)}
-                    style={{ backgroundColor: swatch.cssVar }}
+                    onClick={() => handleSelectSwatch(swatch.id, swatch.fill)}
+                    style={{
+                      backgroundColor: swatch.fill,
+                      borderColor: active ? 'var(--accent-lamp)' : swatch.rim,
+                    }}
                     className={`h-7 w-7 cursor-pointer rounded-full border transition-transform duration-150 active:scale-[0.94] ${
                       active
-                        ? 'scale-105 border-[var(--accent-lamp)] ring-2 ring-[var(--accent-lamp)] ring-offset-2 ring-offset-[var(--bg-elevated)]'
-                        : 'border-[rgba(255,255,255,0.18)] hover:scale-105'
+                        ? 'scale-105 ring-2 ring-[var(--accent-lamp)] ring-offset-2 ring-offset-[var(--bg-elevated)]'
+                        : 'hover:scale-105'
                     }`}
                   />
                 );
               })}
             </div>
+
+            <div className="flex items-center gap-2 pt-0.5">
+              <label
+                htmlFor="pin-color-picker"
+                className="relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-[6px] border"
+                style={{
+                  backgroundColor: preview.fill,
+                  borderColor: preview.rim,
+                }}
+                title="Pick custom color"
+              >
+                <input
+                  id="pin-color-picker"
+                  type="color"
+                  aria-label="Pick custom shell color"
+                  value={preview.fill}
+                  onChange={(event) => handleColorPickerChange(event.target.value)}
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                />
+              </label>
+
+              <input
+                ref={hexInputRef}
+                id="pin-hex-input"
+                type="text"
+                maxLength={7}
+                spellCheck={false}
+                autoComplete="off"
+                aria-label="Custom hex color"
+                aria-invalid={Boolean(hexError)}
+                value={hexInput}
+                onChange={(event) => handleHexInputChange(event.target.value)}
+                onBlur={() => {
+                  const normalized = normalizeHexColor(hexInput);
+                  if (normalized) {
+                    setHexInput(normalized);
+                    setHexError(null);
+                  }
+                }}
+                placeholder="#3B5B6E"
+                className="tnum h-8 w-[108px] rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-inset)] px-2.5 font-mono text-[12px] text-[var(--ink-primary)] uppercase placeholder:text-[var(--ink-muted)] focus:border-[var(--border-focus)] focus:outline-none"
+              />
+
+              <span
+                style={{
+                  backgroundColor: preview.fill,
+                  borderColor: preview.rim,
+                  color: preview.inkOnShell,
+                  boxShadow: `inset 0 -2px 0 ${preview.shadow}`,
+                }}
+                className="inline-flex h-8 min-w-0 flex-1 items-center justify-between gap-2 rounded-[6px] border px-2.5 text-[11.5px] font-medium"
+                aria-label="Shell contrast preview"
+              >
+                <span className="truncate">Preview</span>
+                <span
+                  aria-hidden="true"
+                  style={{ backgroundColor: preview.ledWellBg }}
+                  className="h-[7px] w-[7px] shrink-0 rounded-full"
+                />
+              </span>
+            </div>
+
+            {hexError ? (
+              <p className="text-[12px] text-[var(--state-danger)]">{hexError}</p>
+            ) : null}
           </div>
 
           <div className="space-y-1">
@@ -310,13 +460,13 @@ function PinFormDialog({
             <button
               type="button"
               onClick={onClose}
-              className="h-8 rounded-[7px] border border-[var(--border-default)] bg-transparent px-3 text-[13px] font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
+              className="h-8 cursor-pointer rounded-[7px] border border-[var(--border-default)] bg-transparent px-3 text-[13px] font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="h-8 rounded-[7px] bg-[var(--accent-lamp)] px-3.5 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
+              className="h-8 cursor-pointer rounded-[7px] bg-[var(--accent-lamp)] px-3.5 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
             >
               {editingPin ? 'Save changes' : 'Add pin'}
             </button>

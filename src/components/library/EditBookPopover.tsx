@@ -59,7 +59,7 @@ export function EditBookPopover({ doc, onClose, onSaved }: EditBookPopoverProps)
 
   return (
     <div
-      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[rgba(16,20,29,0.72)] p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[rgba(0,0,0,0.72)] p-4 backdrop-blur-[2px]"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -159,7 +159,7 @@ export function EditBookPopover({ doc, onClose, onSaved }: EditBookPopoverProps)
                     style={{ backgroundColor: COVER_ACCENT_HEX[accent].body }}
                     className={`h-7 w-7 rounded-md border transition-transform duration-150 hover:scale-105 ${
                       selected
-                        ? 'scale-105 border-[var(--accent-lamp)] ring-2 ring-[rgba(239,184,104,0.35)]'
+                        ? 'scale-105 border-[var(--accent-lamp)] ring-2 ring-[rgba(242,184,102,0.35)]'
                         : 'border-[rgba(255,255,255,0.12)]'
                     }`}
                   />

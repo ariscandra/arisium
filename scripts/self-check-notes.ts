@@ -16,6 +16,7 @@ import {
   buildBrainstormPrompt,
   formatAntigravityPrompt,
 } from '../src/lib/mochi/brainstorm';
+import { extractNoteExcerpt } from '../src/components/notes/note-utils';
 
 function checkTiptapMarkdownRoundTrip() {
   const manager = new MarkdownManager({
@@ -139,6 +140,87 @@ function checkBrainstormBuilder() {
   assert.ok(antigravity.includes(selectionPrompt.trim()));
 }
 
+function checkNoteExcerptDedup() {
+  assert.equal(
+    extractNoteExcerpt('# Study desk notes\n\nKeep lecture outlines here.', 'Study desk notes', 140),
+    'Keep lecture outlines here.',
+    'Leading H1 matching title must be stripped',
+  );
+  assert.equal(
+    extractNoteExcerpt('\r\n\r\n##   study   desk notes  ##\r\nBody line.', 'Study desk notes', 140),
+    'Body line.',
+    'Case-insensitive trimmed heading match with CRLF must be stripped',
+  );
+  assert.equal(
+    extractNoteExcerpt('# Different heading\n\nBody line.', 'Study desk notes', 140),
+    'Different heading Body line.',
+    'Non-matching leading heading should be preserved',
+  );
+  assert.equal(
+    extractNoteExcerpt('# Study desk notes\n   \n', 'Study desk notes', 140),
+    'Blank sheet',
+    'Note containing only matching title heading should fall back to Blank sheet',
+  );
+}
+
+function checkNewlineEchoGuard() {
+  // Mirrors the TiptapMarkdownEditor sync guard against stale useLiveQuery echoes.
+  let editorDoc = 'Hello';
+  let lastEmitted = 'Hello';
+  let lastAppliedRevision = 0;
+  let isFocused = true;
+
+  const shouldApplyExternalSync = (
+    incomingValue: string,
+    incomingRevision: number,
+  ): boolean => {
+    const revisionChanged = incomingRevision !== lastAppliedRevision;
+    if (incomingValue === lastEmitted) {
+      if (revisionChanged) lastAppliedRevision = incomingRevision;
+      return false;
+    }
+    if (!revisionChanged && isFocused) {
+      return false;
+    }
+    if (!revisionChanged && editorDoc === incomingValue) {
+      lastEmitted = incomingValue;
+      return false;
+    }
+    lastEmitted = incomingValue;
+    lastAppliedRevision = incomingRevision;
+    editorDoc = incomingValue;
+    return true;
+  };
+
+  // User presses Enter -> emits "Hello\n\n"
+  editorDoc = 'Hello\n\n';
+  lastEmitted = 'Hello\n\n';
+
+  // Stale useLiveQuery echo delivers old pre-save "Hello" with same externalRevision
+  assert.equal(
+    shouldApplyExternalSync('Hello', 0),
+    false,
+    'Stale Dexie echo must NOT overwrite Enter newline while focused',
+  );
+  assert.equal(editorDoc, 'Hello\n\n');
+
+  // Even after blur, matching echo ("Hello\n\n") must NOT trigger setContent
+  isFocused = false;
+  assert.equal(shouldApplyExternalSync('Hello\n\n', 0), false);
+  assert.equal(editorDoc, 'Hello\n\n');
+
+  // Genuine external update (Tidy accept / Backup restore / remote sync) bumps externalRevision
+  isFocused = true;
+  assert.equal(
+    shouldApplyExternalSync('# Tidied\n\nHello', 1),
+    true,
+    'Bumped externalRevision must apply external update even when focused',
+  );
+  assert.equal(editorDoc, '# Tidied\n\nHello');
+}
+
 checkTiptapMarkdownRoundTrip();
 checkBrainstormBuilder();
-console.log('self-check-notes: OK (Tiptap GFM round-trip + brainstorm builder)');
+checkNoteExcerptDedup();
+checkNewlineEchoGuard();
+console.log('self-check-notes: OK (Tiptap GFM round-trip + brainstorm + excerpt dedup + newline guard)');

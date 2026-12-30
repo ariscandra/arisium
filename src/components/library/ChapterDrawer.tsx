@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
+import { GlideHighlightList } from '@/components/ui/GlideHighlightList';
 import { formatWordCount } from '@/lib/import/sanitize';
 
 export interface ChapterMetaItem {
@@ -40,23 +41,27 @@ export function ChapterDrawer({
     <aside
       aria-label="Chapters"
       data-lenis-prevent
-      className="chapter-drawer fixed top-[40px] bottom-[52px] left-0 z-[var(--z-sticky)] flex w-[280px] flex-col border-r border-[var(--border-default)] bg-[rgba(22,27,38,0.96)] backdrop-blur-md"
+      className="chapter-drawer fixed top-[40px] bottom-[var(--ledge-height)] left-0 z-[var(--z-sticky)] flex w-[280px] flex-col border-r border-[var(--border-default)] bg-[var(--bg-glass-elevated)] backdrop-blur-md"
     >
       <div className="flex h-[42px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4">
-        <span className="tnum text-[11px] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase">
+        <span className="font-pixel tnum text-[10px] leading-[1.2] font-normal tracking-[0.06em] text-[var(--ink-muted)] uppercase">
           Chapters ({chapters.length})
         </span>
         <button
           type="button"
           onClick={onClose}
           aria-label="Close chapters"
-          className="inline-flex h-6 w-6 items-center justify-center rounded text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+          className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
         >
-          <X size={14} strokeWidth={1.75} />
+          <X size={14} strokeWidth={1.75} aria-hidden="true" />
         </button>
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-2 py-2 pb-16">
+      <GlideHighlightList
+        as="nav"
+        restOnActive={false}
+        className="flex-1 overflow-y-auto px-2 py-2 pb-16"
+      >
         {chapters.map((ch) => {
           const isActive = ch.chapterIndex === activeIndex;
           return (
@@ -64,14 +69,15 @@ export function ChapterDrawer({
               key={ch.id}
               ref={isActive ? activeRef : undefined}
               type="button"
+              data-glide-item
               onClick={() => {
                 onSelect(ch.chapterIndex);
                 onClose();
               }}
-              className={`group relative flex w-full items-start gap-2.5 rounded-md px-3 py-2 text-left transition-colors duration-100 ${
+              className={`group relative z-[1] flex w-full cursor-pointer items-start gap-2.5 rounded-md px-3 py-2 text-left transition-colors duration-100 ${
                 isActive
-                  ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)]'
-                  : 'text-[var(--ink-secondary)] hover:bg-[rgba(29,35,48,0.6)] hover:text-[var(--ink-primary)]'
+                  ? 'bg-[rgba(242,184,102,0.06)] text-[var(--ink-primary)]'
+                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
               }`}
             >
               {isActive ? (
@@ -94,7 +100,7 @@ export function ChapterDrawer({
             </button>
           );
         })}
-      </nav>
+      </GlideHighlightList>
     </aside>
   );
 }

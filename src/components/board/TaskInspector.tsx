@@ -203,7 +203,7 @@ export function TaskInspector({
       aria-label="Task details"
       aria-modal="false"
       data-lenis-prevent
-      className="task-inspector fixed top-[calc(var(--utility-height)+8px)] right-2 bottom-[8px] z-[var(--z-chat-drawer)] flex w-[min(360px,calc(100vw-16px))] flex-col overflow-hidden rounded-[12px] border border-[var(--border-default)] bg-[rgba(29,35,48,0.96)] shadow-[0_18px_44px_rgba(4,7,13,0.55)] backdrop-blur-[20px] transition-[opacity,transform] duration-[220ms] ease-[var(--ease-drawer)]"
+      className="task-inspector fixed top-[calc(var(--utility-height)+8px)] right-2 bottom-[8px] z-[var(--z-chat-drawer)] flex w-[min(360px,calc(100vw-16px))] flex-col overflow-hidden rounded-[12px] border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] shadow-[0_18px_44px_rgba(0,0,0,0.72)] backdrop-blur-[20px] transition-[opacity,transform] duration-[220ms] ease-[var(--ease-drawer)]"
     >
       <div className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4">
         <span className="text-[11px] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase">

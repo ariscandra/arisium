@@ -6,11 +6,13 @@ import {
   KeyboardSensor,
   PointerSensor,
   closestCorners,
+  defaultDropAnimationSideEffects,
   useSensor,
   useSensors,
   type DragEndEvent,
   type DragOverEvent,
   type DragStartEvent,
+  type DropAnimation,
 } from '@dnd-kit/core';
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -42,6 +44,7 @@ import {
   AppContextMenu,
   type ContextMenuEntry,
 } from '@/components/ui/ContextMenu';
+import { invalidateRevealGridCache } from '@/components/ui/RevealGrid';
 import { db } from '@/lib/db/dexie';
 import {
   mutateLocal,
@@ -62,6 +65,18 @@ const FILTER_PILLS: Array<{ id: BoardFilter; label: string }> = [
 ];
 
 const GCAL_OPEN_URL = 'https://calendar.google.com/calendar/r';
+
+const KANBAN_DROP_ANIMATION: DropAnimation = {
+  duration: 460,
+  easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+  sideEffects: defaultDropAnimationSideEffects({
+    styles: {
+      active: {
+        opacity: '0.4',
+      },
+    },
+  }),
+};
 
 function isColumnId(value: string): value is TaskColumnId {
   return value === 'todo' || value === 'in_progress' || value === 'done';
@@ -360,6 +375,8 @@ export function KanbanBoard() {
           title: updated.title,
         });
       }
+
+      invalidateRevealGridCache();
 
       if (shouldSync) {
         const result = await syncTaskWithCalendar(updated, 'upsert');
@@ -676,14 +693,23 @@ export function KanbanBoard() {
       setActiveDragId(null);
       setOverColumnId(null);
 
-      if (!over) return;
+      if (!over) {
+        invalidateRevealGridCache();
+        return;
+      }
       const movedId = String(active.id);
       const overId = String(over.id);
       const movedTask = taskMap.get(movedId);
-      if (!movedTask) return;
+      if (!movedTask) {
+        invalidateRevealGridCache();
+        return;
+      }
 
       const targetColumn = resolveColumnIdFromOver(overId);
-      if (!targetColumn) return;
+      if (!targetColumn) {
+        invalidateRevealGridCache();
+        return;
+      }
 
       const targetColTasks = allTasksByColumn[targetColumn];
       let insertIndex = targetColTasks.length;
@@ -696,6 +722,7 @@ export function KanbanBoard() {
       }
 
       if (movedTask.columnId === targetColumn && movedId === overId) {
+        invalidateRevealGridCache();
         return;
       }
 
@@ -746,6 +773,8 @@ export function KanbanBoard() {
           title: latestMoved.title,
         });
       }
+
+      invalidateRevealGridCache();
 
       if (shouldSync) {
         const result = await syncTaskWithCalendar(latestMoved, 'upsert');
@@ -819,11 +848,11 @@ export function KanbanBoard() {
       entries={canvasMenuEntries}
       className="min-h-[calc(100dvh-var(--utility-height)-var(--ledge-height)-24px)]"
     >
-      <div className="space-y-4">
+      <div className="mx-auto w-full max-w-[1200px] space-y-4">
         {/* Header Row */}
         <header className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-baseline gap-3">
-            <h1 className="font-serif text-[24px] leading-[1.25] font-medium tracking-[-0.018em] text-[var(--ink-primary)]">
+            <h1 className="font-pixel text-[20px] leading-[1.2] font-normal tracking-[0.02em] text-[var(--ink-primary)]">
               Study board
             </h1>
             <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
@@ -915,11 +944,13 @@ export function KanbanBoard() {
           onDragCancel={() => {
             setActiveDragId(null);
             setOverColumnId(null);
+            invalidateRevealGridCache();
           }}
         >
           <div
             data-lenis-prevent
-            className="flex snap-x snap-mandatory gap-4 overflow-x-auto pb-2 lg:overflow-x-visible"
+            data-board-sorting={activeDragId ? 'true' : undefined}
+            className="flex snap-x snap-mandatory gap-4 overflow-x-auto pb-2 lg:grid lg:grid-cols-3 lg:overflow-x-visible"
           >
             {BOARD_COLUMNS.map((col) => (
               <KanbanColumn
@@ -952,7 +983,7 @@ export function KanbanBoard() {
             ))}
           </div>
 
-          <DragOverlay>
+          <DragOverlay dropAnimation={KANBAN_DROP_ANIMATION}>
             {activeDragTask ? <TaskCardOverlay task={activeDragTask} /> : null}
           </DragOverlay>
         </DndContext>

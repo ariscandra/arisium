@@ -33,6 +33,7 @@ import { useToast } from '@/lib/hooks/use-toast';
 import { workspaceBus } from '@/lib/mochi/events';
 import {
   DEFAULT_READER_PREFS,
+  createDefaultMochiState,
   type DocumentChapter,
   type LibraryItem,
   type MochiState,
@@ -273,24 +274,7 @@ export function ReaderView({ documentId }: ReaderViewProps) {
   const updateReaderPrefs = useCallback(
     async (patch: Partial<ReaderPrefs>) => {
       await mutateLocal('mochiState', 'singleton', (prev, now): MochiState => {
-        const base: MochiState = prev ?? {
-          id: 'singleton',
-          energy: 88,
-          boredom: 18,
-          affection: 76,
-          lastTickAt: now,
-          lastFedAt: null,
-          posXRatio: 0.55,
-          activityLevel: 'normal',
-          stayHere: false,
-          sfxEnabled: false,
-          proactiveNudgesEnabled: true,
-          showAmbientGreetings: true,
-          readerPrefs: { ...DEFAULT_READER_PREFS },
-          createdAt: now,
-          updatedAt: now,
-          deletedAt: null,
-        };
+        const base: MochiState = prev ?? createDefaultMochiState(now);
         return {
           ...base,
           readerPrefs: { ...base.readerPrefs, ...patch },
@@ -773,7 +757,7 @@ export function ReaderView({ documentId }: ReaderViewProps) {
               color: isSepia ? 'var(--paper-ink)' : 'var(--ink-primary)',
               borderColor: isSepia ? 'var(--paper-border)' : 'var(--border-subtle)',
             }}
-            className="reader-sheet mx-auto w-full rounded-[10px] border px-[clamp(24px,5vw,48px)] py-10 shadow-[0_10px_28px_rgba(4,7,13,0.35)]"
+            className="reader-sheet mx-auto w-full rounded-[10px] border px-[clamp(24px,5vw,48px)] py-10 shadow-[0_18px_48px_rgba(0,0,0,0.72)]"
           >
           <div
             style={{ maxWidth: `${prefs.measure}px` }}

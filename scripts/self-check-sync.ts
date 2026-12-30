@@ -1,5 +1,7 @@
 import 'fake-indexeddb/auto';
 import assert from 'node:assert/strict';
+import { Dexie } from 'dexie';
+import { workspaceBackupSchema } from '../src/components/settings/backup-schema';
 import { createArisiumDb } from '../src/lib/db/dexie';
 import { mutateLocal } from '../src/lib/db/mutations';
 import {
@@ -12,8 +14,20 @@ import {
   sortOutboxForPush,
   type SyncNotice,
 } from '../src/lib/sync/engine';
-import { pinnedSiteSchema } from '../src/lib/sync/schemas';
-import type { DocumentChapter, LibraryItem, Note, PinnedSite } from '../src/lib/types';
+import {
+  isSafeSearchTemplateUrl,
+  mochiStateSchema,
+  pinShellColorSchema,
+  pinnedSiteSchema,
+} from '../src/lib/sync/schemas';
+import {
+  DEFAULT_READER_PREFS,
+  PIN_SHELL_PRESETS,
+  type DocumentChapter,
+  type LibraryItem,
+  type Note,
+  type PinnedSite,
+} from '../src/lib/types';
 
 async function run() {
   console.log('Running Pass 2 local-first sync & validation self-check...');
@@ -26,6 +40,7 @@ async function run() {
     category: 'dle',
     visualType: 'cartridge',
     accentColor: 'indigo',
+    shellColor: null,
     iconUrl: null,
     description: null,
     sortOrder: 1000,
@@ -331,7 +346,164 @@ async function run() {
   console.log('  [PASS] 401 auth pause preserves local _outbox and notifies user');
 
   await Promise.all([db1.delete(), dbFk.delete(), dbSync.delete(), dbDev2.delete()]);
-  console.log('ALL PASS 2 SYNC & VALIDATION CHECKS PASSED (6/6).');
+
+  // 7. Pass 9: v1 -> v2 Zod defaults (shellColor + 8 mochiState fields)
+  const legacyPinPayload = {
+    id: crypto.randomUUID(),
+    title: 'Legacy Pin',
+    url: 'https://example.com',
+    category: 'daily' as const,
+    visualType: 'folder' as const,
+    accentColor: 'teal',
+    iconUrl: null,
+    description: null,
+    sortOrder: 1000,
+    playedDate: null,
+    lastVisitedAt: null,
+    createdAt: 1000,
+    updatedAt: 2000,
+    deletedAt: null,
+  };
+  const parsedLegacyPin = pinnedSiteSchema.parse(legacyPinPayload);
+  assert.equal(parsedLegacyPin.shellColor, null);
+
+  const legacyMochiPayload = {
+    id: 'singleton' as const,
+    energy: 80,
+    boredom: 25,
+    affection: 70,
+    lastTickAt: 3000,
+    lastFedAt: null,
+    posXRatio: 0.5,
+    activityLevel: 'normal' as const,
+    stayHere: false,
+    sfxEnabled: false,
+    proactiveNudgesEnabled: true,
+    showAmbientGreetings: true,
+    readerPrefs: { ...DEFAULT_READER_PREFS },
+    createdAt: 1000,
+    updatedAt: 3000,
+    deletedAt: null,
+  };
+  const parsedLegacyMochi = mochiStateSchema.parse(legacyMochiPayload);
+  assert.equal(parsedLegacyMochi.searchEngine, 'duckduckgo');
+  assert.equal(parsedLegacyMochi.searchCustomUrl, null);
+  assert.equal(parsedLegacyMochi.searchOpenInNewTab, false);
+  assert.equal(parsedLegacyMochi.mochiProactiveBubbles, true);
+  assert.equal(parsedLegacyMochi.bowlXRatio, 0.78);
+  assert.equal(parsedLegacyMochi.bowlFoodLevel, 100);
+  assert.equal(parsedLegacyMochi.bowlLastRefillAt, null);
+  assert.equal(parsedLegacyMochi.bowlAutoRefillMins, 45);
+  console.log('  [PASS] v1 -> v2 schema defaults for pinnedSite and mochiState');
+
+  // 8. Pass 9: pinShellColorSchema & isSafeSearchTemplateUrl validation
+  for (const preset of PIN_SHELL_PRESETS) {
+    assert.equal(pinShellColorSchema.safeParse(preset).success, true);
+  }
+  assert.equal(pinShellColorSchema.safeParse('#3B5B6E').success, true);
+  assert.equal(pinShellColorSchema.safeParse('#abcdef').success, true);
+  for (const badColor of ['#fff', '#12345G', 'rgb(0,0,0)', 'neon', '']) {
+    assert.equal(
+      pinShellColorSchema.safeParse(badColor).success,
+      false,
+      `Expected shellColor "${badColor}" to be rejected`,
+    );
+  }
+
+  assert.equal(isSafeSearchTemplateUrl('https://kagi.com/search?q=%s'), true);
+  assert.equal(isSafeSearchTemplateUrl('https://example.org/?q=%s&lang=en'), true);
+  for (const badTemplate of [
+    'http://example.com/?q=%s',
+    'https://example.com/?q=missing',
+    'javascript:alert(%s)',
+    'not a url %s',
+    '',
+  ]) {
+    assert.equal(
+      isSafeSearchTemplateUrl(badTemplate),
+      false,
+      `Expected search template "${badTemplate}" to be rejected`,
+    );
+  }
+  console.log('  [PASS] pinShellColorSchema & isSafeSearchTemplateUrl validation');
+
+  // 9. Pass 9: Dexie v1 -> v2 upgrade preserves updatedAt and creates zero _outbox churn
+  const upgradeDbName = `arisium-test-upgrade-${Date.now()}`;
+  const legacyDb = new Dexie(upgradeDbName);
+  legacyDb.version(1).stores({
+    pins: 'id, category, sortOrder, updatedAt, deletedAt',
+    documents: 'id, isBookmarked, lastReadAt, updatedAt, *tags',
+    documentChapters: 'id, [documentId+chapterIndex], documentId, updatedAt',
+    notes: 'id, kind, isPinned, updatedAt, *tags',
+    tasks: 'id, [columnId+sortOrder], dueAt, gcalSyncStatus, updatedAt',
+    mochiState: 'id, updatedAt',
+    mochiThreads: 'id, updatedAt',
+    _outbox: 'id, [entity+entityId], nextRetryAt, createdAt',
+    _syncMeta: 'key',
+  });
+  await legacyDb.open();
+  await legacyDb.table('pins').put(legacyPinPayload);
+  await legacyDb.table('mochiState').put(legacyMochiPayload);
+  legacyDb.close();
+
+  const upgradedDb = createArisiumDb(upgradeDbName);
+  await upgradedDb.open();
+  const upgradedPin = await upgradedDb.pins.get(legacyPinPayload.id);
+  const upgradedMochi = await upgradedDb.mochiState.get('singleton');
+  assert.equal(upgradedPin?.shellColor, null);
+  assert.equal(upgradedPin?.updatedAt, 2000, 'Upgrade must preserve pin updatedAt');
+  assert.equal(upgradedMochi?.searchEngine, 'duckduckgo');
+  assert.equal(upgradedMochi?.searchCustomUrl, null);
+  assert.equal(upgradedMochi?.searchOpenInNewTab, false);
+  assert.equal(upgradedMochi?.mochiProactiveBubbles, true);
+  assert.equal(upgradedMochi?.bowlXRatio, 0.78);
+  assert.equal(upgradedMochi?.bowlFoodLevel, 100);
+  assert.equal(upgradedMochi?.bowlLastRefillAt, null);
+  assert.equal(upgradedMochi?.bowlAutoRefillMins, 45);
+  assert.equal(upgradedMochi?.updatedAt, 3000, 'Upgrade must preserve mochiState updatedAt');
+  assert.equal(await upgradedDb._outbox.count(), 0, 'Upgrade must not enqueue _outbox churn');
+  await upgradedDb.delete();
+  console.log('  [PASS] Dexie v1 -> v2 upgrade preserves updatedAt with zero _outbox churn');
+
+  // 10. Pass 9: Backup schema accepts both version 1 and version 2
+  const emptyData = {
+    pins: [legacyPinPayload],
+    documents: [],
+    documentChapters: [],
+    notes: [],
+    tasks: [],
+    mochiState: [legacyMochiPayload],
+    mochiThreads: [],
+  };
+  const v1Backup = workspaceBackupSchema.safeParse({
+    version: 1,
+    exportedAt: 1000,
+    data: emptyData,
+  });
+  assert.equal(v1Backup.success, true, 'v1 backup must remain importable');
+  if (v1Backup.success) {
+    assert.equal(v1Backup.data.data.pins[0].shellColor, null);
+    assert.equal(v1Backup.data.data.mochiState[0].searchEngine, 'duckduckgo');
+  }
+
+  const v2Backup = workspaceBackupSchema.safeParse({
+    version: 2,
+    exportedAt: 2000,
+    data: {
+      ...emptyData,
+      pins: [{ ...legacyPinPayload, shellColor: 'cobalt' }],
+      mochiState: [{ ...parsedLegacyMochi, searchEngine: 'brave', bowlAutoRefillMins: 30 }],
+    },
+  });
+  assert.equal(v2Backup.success, true, 'v2 backup must import cleanly');
+  assert.equal(
+    workspaceBackupSchema.safeParse({ version: 3, exportedAt: 2000, data: emptyData }).success,
+    false,
+    'Unknown backup version must be rejected',
+  );
+  console.log('  [PASS] Workspace backup schema accepts v1 & v2 and rejects v3');
+
+  console.log('ALL SYNC & VALIDATION CHECKS PASSED (10/10).');
 }
 
 run().catch((err) => {

@@ -1,11 +1,41 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { X } from 'lucide-react';
 import { useSync, type ToastItem } from '@/components/shell/SyncProvider';
 import { unregisterUndoToast } from '@/lib/hooks/use-toast';
 import { getMochiSnapshot, workspaceBus } from '@/lib/mochi/events';
+
+type ToastPlacement = 'bottom-right' | 'bottom-shifted' | 'top-right';
+
+function subscribeToastPlacement(cb: () => void): () => void {
+  const unsubRect = workspaceBus.on('mochi:chat-rect', cb);
+  const unsubState = workspaceBus.on('mochi:chat-state', cb);
+  window.addEventListener('resize', cb, { passive: true });
+  return () => {
+    unsubRect();
+    unsubState();
+    window.removeEventListener('resize', cb);
+  };
+}
+
+function getToastPlacementSnapshot(): ToastPlacement {
+  const snap = getMochiSnapshot();
+  const chatOpen = snap.chatRect.open || snap.chatOpen;
+  if (!chatOpen || typeof window === 'undefined') {
+    return 'bottom-right';
+  }
+  const vw =
+    snap.chatRect.open && snap.chatRect.viewportWidth > 0
+      ? snap.chatRect.viewportWidth
+      : window.innerWidth;
+  return vw >= 860 ? 'bottom-shifted' : 'top-right';
+}
+
+function getServerToastPlacement(): ToastPlacement {
+  return 'bottom-right';
+}
 
 function ToastCard({
   toast,
@@ -98,7 +128,7 @@ function ToastCard({
       onMouseLeave={() => setHovered(false)}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
-      className={`toast pointer-events-auto relative flex min-w-[260px] max-w-[380px] items-center justify-between gap-3 overflow-hidden rounded-lg border ${borderClass} bg-[rgba(36,43,59,0.95)] px-3.5 py-2.5 text-[13px] leading-[1.35] text-[var(--ink-primary)] shadow-[0_12px_32px_rgba(4,7,13,0.55)] backdrop-blur-md`}
+      className={`toast pointer-events-auto relative flex min-w-[260px] max-w-[380px] items-center justify-between gap-3 overflow-hidden rounded-lg border ${borderClass} bg-[var(--bg-glass-elevated)] px-3.5 py-2.5 text-[13px] leading-[1.35] text-[var(--ink-primary)] shadow-[0_12px_32px_rgba(0,0,0,0.72)] backdrop-blur-md`}
     >
       <p className="m-0">{toast.message}</p>
 
@@ -116,6 +146,7 @@ function ToastCard({
         {toast.actionLabel && toast.actionHref ? (
           <Link
             href={toast.actionHref}
+            onClick={handleDismiss}
             className="text-[13px] font-medium whitespace-nowrap text-[var(--accent-lamp)] hover:text-[var(--accent-lamp-hover)]"
           >
             {toast.actionLabel}
@@ -162,46 +193,25 @@ function ToastCard({
 
 export function ToastViewport() {
   const { toasts, dismissToast } = useSync();
-  const [shiftLeft, setShiftLeft] = useState(false);
-
-  useEffect(() => {
-    const syncOffset = () => {
-      const snap = getMochiSnapshot();
-      if (!snap.chatOpen || typeof window === 'undefined') {
-        setShiftLeft(false);
-        return;
-      }
-      const drawerWidth = Math.min(384, window.innerWidth - 32);
-      const clampedLeft = Math.max(
-        16,
-        Math.min(window.innerWidth - drawerWidth - 16, snap.x - drawerWidth / 2),
-      );
-      const drawerRightEdge = clampedLeft + drawerWidth;
-      // Shift toast left when drawer sits near the right edge so it never overlaps the composer
-      setShiftLeft(
-        window.innerWidth >= 860 && drawerRightEdge > window.innerWidth - 410,
-      );
-    };
-
-    syncOffset();
-    const unsubChat = workspaceBus.on('mochi:chat-state', syncOffset);
-    const unsubPos = workspaceBus.on('mochi:position', syncOffset);
-    window.addEventListener('resize', syncOffset, { passive: true });
-    return () => {
-      unsubChat();
-      unsubPos();
-      window.removeEventListener('resize', syncOffset);
-    };
-  }, []);
+  const placement = useSyncExternalStore(
+    subscribeToastPlacement,
+    getToastPlacementSnapshot,
+    getServerToastPlacement,
+  );
 
   if (toasts.length === 0) return null;
+
+  const positionClass =
+    placement === 'top-right'
+      ? 'top-[56px] right-4'
+      : placement === 'bottom-shifted'
+        ? 'bottom-[124px] right-[420px]'
+        : 'bottom-[124px] right-5';
 
   return (
     <div
       aria-live="polite"
-      className={`pointer-events-none fixed bottom-[68px] z-[var(--z-toast)] flex flex-col items-end gap-2 transition-[right] duration-200 ${
-        shiftLeft ? 'right-[420px]' : 'right-5'
-      }`}
+      className={`pointer-events-none fixed z-[var(--z-toast)] flex flex-col items-end gap-2 transition-[right] duration-200 ${positionClass}`}
     >
       {toasts.map((toast) => (
         <ToastCard key={toast.id} toast={toast} onDismiss={dismissToast} />

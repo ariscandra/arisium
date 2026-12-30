@@ -15,6 +15,7 @@ import {
   MOCHI_STATIC_SYSTEM_PROMPT,
   MOCHI_UI_COPY,
 } from '../src/lib/mochi/app-manifest';
+import { getMochiSnapshot, workspaceBus } from '../src/lib/mochi/events';
 import {
   DESK_HELPER_ROUTES,
   PET_REACTION_TO_ANIM,
@@ -396,8 +397,54 @@ function checkCopyCompliance() {
   );
 }
 
+function checkWorkspaceBusV2Contracts() {
+  workspaceBus.resetForTest();
+
+  workspaceBus.emit('mochi:chat-rect', {
+    open: true,
+    left: 876,
+    top: 180,
+    width: 384,
+    height: 488,
+    viewportWidth: 1280,
+  });
+  let snap = getMochiSnapshot();
+  assert.equal(snap.chatOpen, true);
+  assert.equal(snap.chatRect.open, true);
+  assert.equal(snap.chatRect.left, 876);
+  assert.equal(snap.chatRect.width, 384);
+  assert.equal(snap.chatRect.viewportWidth, 1280);
+
+  workspaceBus.emit('mochi:bowl-state', {
+    x: 920,
+    xRatio: 0.72,
+    foodLevel: 50,
+    state: 'half',
+    lastRefillAt: 1735000000000,
+    reason: 'eat',
+  });
+  snap = getMochiSnapshot();
+  assert.equal(snap.bowlX, 920);
+  assert.equal(snap.bowlFoodLevel, 50);
+
+  workspaceBus.emit('mochi:chat-rect', {
+    open: false,
+    left: 0,
+    top: 0,
+    width: 0,
+    height: 0,
+    viewportWidth: 1280,
+  });
+  snap = getMochiSnapshot();
+  assert.equal(snap.chatOpen, false);
+  assert.equal(snap.chatRect.open, false);
+
+  workspaceBus.resetForTest();
+}
+
 checkContextClamping();
 checkXmlPromptInjectionDefense();
 checkAllToolSchemas();
 checkCopyCompliance();
+checkWorkspaceBusV2Contracts();
 console.log('self-check-mochi-ai: all assertions passed');

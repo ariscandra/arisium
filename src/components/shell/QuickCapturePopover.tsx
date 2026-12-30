@@ -10,6 +10,7 @@ import {
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { SORT_ORDER_GAP } from '@/components/desk/pin-utils';
+import { GlideHighlightList } from '@/components/ui/GlideHighlightList';
 import { db } from '@/lib/db/dexie';
 import { mutateLocal } from '@/lib/db/mutations';
 import { useToast } from '@/lib/hooks/use-toast';
@@ -150,17 +151,18 @@ function QuickCaptureMenu({
       ref={containerRef}
       role="dialog"
       aria-label="Quick capture"
-      className="popover fixed right-[128px] bottom-[62px] z-[var(--z-popover)] w-[240px] origin-bottom-right rounded-[10px] border border-[var(--border-default)] bg-[rgba(36,43,59,0.96)] p-1.5 shadow-[0_14px_34px_rgba(4,7,13,0.58)] backdrop-blur-[16px]"
+      className="popover fixed right-[88px] bottom-[58px] z-[var(--z-popover)] w-[240px] origin-bottom-right rounded-[10px] border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] p-1.5 shadow-[0_14px_34px_rgba(0,0,0,0.72)] backdrop-blur-[16px] sm:right-[96px]"
     >
       {mode === 'menu' ? (
-        <div className="flex flex-col gap-0.5">
+        <GlideHighlightList glideRadius="6px" className="flex flex-col gap-0.5">
           <button
             type="button"
+            data-glide-item
             onClick={() => {
               onOpenChange(false);
               router.push('/?pin=1');
             }}
-            className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[6px] px-2.5 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors duration-150 hover:bg-[rgba(239,184,104,0.12)] active:scale-[0.98]"
+            className="relative z-[1] flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[6px] px-2.5 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors duration-150 active:scale-[0.98]"
           >
             <Plus size={14} strokeWidth={1.75} className="text-[var(--ink-secondary)]" aria-hidden="true" />
             <span>Pin website</span>
@@ -168,11 +170,12 @@ function QuickCaptureMenu({
 
           <button
             type="button"
+            data-glide-item
             onClick={() => {
               setTitle('');
               setMode('note');
             }}
-            className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[6px] px-2.5 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors duration-150 hover:bg-[rgba(239,184,104,0.12)] active:scale-[0.98]"
+            className="relative z-[1] flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[6px] px-2.5 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors duration-150 active:scale-[0.98]"
           >
             <FileText size={14} strokeWidth={1.75} className="text-[var(--ink-secondary)]" aria-hidden="true" />
             <span>New note</span>
@@ -180,11 +183,12 @@ function QuickCaptureMenu({
 
           <button
             type="button"
+            data-glide-item
             onClick={() => {
               setTitle('');
               setMode('task');
             }}
-            className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[6px] px-2.5 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors duration-150 hover:bg-[rgba(239,184,104,0.12)] active:scale-[0.98]"
+            className="relative z-[1] flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[6px] px-2.5 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors duration-150 active:scale-[0.98]"
           >
             <CheckSquare size={14} strokeWidth={1.75} className="text-[var(--ink-secondary)]" aria-hidden="true" />
             <span>New task</span>
@@ -192,16 +196,17 @@ function QuickCaptureMenu({
 
           <button
             type="button"
+            data-glide-item
             onClick={() => {
               onOpenChange(false);
               router.push('/library?import=1');
             }}
-            className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[6px] px-2.5 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors duration-150 hover:bg-[rgba(239,184,104,0.12)] active:scale-[0.98]"
+            className="relative z-[1] flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[6px] px-2.5 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors duration-150 active:scale-[0.98]"
           >
             <Upload size={14} strokeWidth={1.75} className="text-[var(--ink-secondary)]" aria-hidden="true" />
             <span>Import file</span>
           </button>
-        </div>
+        </GlideHighlightList>
       ) : (
         <form onSubmit={(event) => void handleSubmit(event)} className="space-y-2 p-1">
           <div className="flex items-center gap-1.5">

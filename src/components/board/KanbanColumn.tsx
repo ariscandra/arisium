@@ -20,6 +20,8 @@ import {
   AppContextMenu,
   type ContextMenuEntry,
 } from '@/components/ui/ContextMenu';
+import { RevealGrid } from '@/components/ui/RevealGrid';
+import { AppTooltip, TooltipGroup } from '@/components/ui/Tooltip';
 import type { Task, TaskColumnId } from '@/lib/types';
 
 export interface KanbanColumnProps {
@@ -163,28 +165,21 @@ export function KanbanColumn({
   };
 
   return (
-    <AppContextMenu ignoreEditableAndProse entries={menuEntries} className="flex min-w-[82vw] flex-1 snap-start sm:min-w-[300px] lg:min-w-[280px] lg:max-w-[360px]">
+    <AppContextMenu ignoreEditableAndProse entries={menuEntries} className="flex min-w-[82vw] flex-1 snap-start sm:min-w-[300px] lg:min-w-0">
       <section
         ref={setNodeRef}
         aria-label={label}
         data-column-id={columnId}
-        className={`relative flex max-h-[calc(100dvh-160px)] w-full flex-col overflow-hidden rounded-[10px] border bg-[var(--bg-inset)] transition-colors duration-150 ${
+        className={`relative flex max-h-[calc(100dvh-160px)] w-full flex-col overflow-hidden rounded-[10px] border bg-[var(--bg-glass)] backdrop-blur-md transition-colors duration-150 ${
           isDropTarget
             ? 'border-[var(--border-warm)]'
             : 'border-[var(--border-subtle)]'
         }`}
       >
-        {/* Subtle 2.5% linen micro-grain matching DESIGN.md §3.3.E */}
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 opacity-[0.025] mix-blend-overlay"
-          style={{ backgroundImage: 'var(--grain-overlay)' }}
-        />
-
         {/* Column Header */}
         <div className="relative z-10 flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5">
           <div className="flex items-center gap-2">
-            <h2 className="text-[11px] leading-[1.2] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase">
+            <h2 className="font-pixel text-[10px] leading-[1.2] font-normal tracking-[0.06em] text-[var(--ink-muted)] uppercase">
               {label}
             </h2>
             <span className="tnum rounded-[4px] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] leading-[1.15] font-medium text-[var(--ink-secondary)]">
@@ -192,15 +187,33 @@ export function KanbanColumn({
             </span>
           </div>
 
-          <button
-            type="button"
-            aria-label={`Add task to ${label.toLowerCase()}`}
-            title="Add task here"
-            onClick={() => onOpenQuickAdd(columnId)}
-            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-[5px] text-[var(--ink-muted)] transition-colors duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] active:scale-[0.95]"
-          >
-            <Plus size={14} strokeWidth={1.85} aria-hidden="true" />
-          </button>
+          <TooltipGroup>
+            <div className="flex items-center gap-1">
+              {columnId === 'done' && tasks.length > 0 ? (
+                <AppTooltip content="Archive completed tasks">
+                  <button
+                    type="button"
+                    aria-label="Archive completed tasks"
+                    onClick={onClearDone}
+                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-[5px] text-[var(--ink-muted)] transition-colors duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] active:scale-[0.95]"
+                  >
+                    <Archive size={14} strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                </AppTooltip>
+              ) : null}
+
+              <AppTooltip content={`Add task to ${label.toLowerCase()}`}>
+                <button
+                  type="button"
+                  aria-label={`Add task to ${label.toLowerCase()}`}
+                  onClick={() => onOpenQuickAdd(columnId)}
+                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-[5px] text-[var(--ink-muted)] transition-colors duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] active:scale-[0.95]"
+                >
+                  <Plus size={14} strokeWidth={1.85} aria-hidden="true" />
+                </button>
+              </AppTooltip>
+            </div>
+          </TooltipGroup>
         </div>
 
         {/* Scrollable Task Track */}
@@ -219,21 +232,23 @@ export function KanbanColumn({
             items={tasks.map((task) => task.id)}
             strategy={verticalListSortingStrategy}
           >
-            {tasks.map((task) => (
-              <TaskCard
-                key={task.id}
-                task={task}
-                isFocused={focusedTaskId === task.id}
-                isPulsing={pulsingTaskId === task.id}
-                onFocus={onFocusTask}
-                onOpenDetails={onOpenDetails}
-                onMoveTo={onMoveTask}
-                onPushCalendar={onPushCalendar}
-                onOpenGoogleCalendar={onOpenGoogleCalendar}
-                onDuplicate={onDuplicateTask}
-                onDelete={onDeleteTask}
-              />
-            ))}
+            <RevealGrid className="space-y-2.5">
+              {tasks.map((task) => (
+                <TaskCard
+                  key={task.id}
+                  task={task}
+                  isFocused={focusedTaskId === task.id}
+                  isPulsing={pulsingTaskId === task.id}
+                  onFocus={onFocusTask}
+                  onOpenDetails={onOpenDetails}
+                  onMoveTo={onMoveTask}
+                  onPushCalendar={onPushCalendar}
+                  onOpenGoogleCalendar={onOpenGoogleCalendar}
+                  onDuplicate={onDuplicateTask}
+                  onDelete={onDeleteTask}
+                />
+              ))}
+            </RevealGrid>
           </SortableContext>
 
           {tasks.length === 0 && !isQuickAddOpen ? (
@@ -292,16 +307,6 @@ export function KanbanColumn({
                 <Plus size={13.5} strokeWidth={1.85} aria-hidden="true" />
                 <span>Add task</span>
               </button>
-
-              {columnId === 'done' && tasks.length > 0 ? (
-                <button
-                  type="button"
-                  onClick={onClearDone}
-                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[6px] px-2 text-[12.5px] font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
-                >
-                  <span>Clear done</span>
-                </button>
-              ) : null}
             </div>
           )}
         </div>

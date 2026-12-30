@@ -19,6 +19,27 @@ export type GcalSyncStatus =
   | 'error';
 export type MochiActivityLevel = 'lazy' | 'normal' | 'hyper';
 
+export const PIN_SHELL_PRESETS = [
+  'obsidian',
+  'walnut',
+  'amber',
+  'terracotta',
+  'oxblood',
+  'sage',
+  'moss',
+  'teal',
+  'cobalt',
+  'plum',
+] as const;
+
+export type PinShellPreset = (typeof PIN_SHELL_PRESETS)[number];
+export type SearchEngineId =
+  | 'duckduckgo'
+  | 'google'
+  | 'brave'
+  | 'ecosia'
+  | 'custom';
+
 export interface ReaderPrefs {
   surface: 'night' | 'sepia';
   fontFamily: 'literata' | 'sans';
@@ -50,6 +71,7 @@ export interface PinnedSite extends BaseEntity {
   category: PinCategory;
   visualType: PinVisualType;
   accentColor: string;
+  shellColor: string | null;
   iconUrl: string | null;
   description: string | null;
   sortOrder: number;
@@ -125,6 +147,43 @@ export interface MochiState extends BaseEntity {
   proactiveNudgesEnabled: boolean;
   showAmbientGreetings: boolean;
   readerPrefs: ReaderPrefs;
+  searchEngine: SearchEngineId;
+  searchCustomUrl: string | null;
+  searchOpenInNewTab: boolean;
+  mochiProactiveBubbles: boolean;
+  bowlXRatio: number;
+  bowlFoodLevel: number;
+  bowlLastRefillAt: number | null;
+  bowlAutoRefillMins: number;
+}
+
+export function createDefaultMochiState(now: number): MochiState {
+  return {
+    id: 'singleton',
+    energy: 88,
+    boredom: 18,
+    affection: 76,
+    lastTickAt: now,
+    lastFedAt: null,
+    posXRatio: 0.55,
+    activityLevel: 'normal',
+    stayHere: false,
+    sfxEnabled: false,
+    proactiveNudgesEnabled: true,
+    showAmbientGreetings: true,
+    readerPrefs: { ...DEFAULT_READER_PREFS },
+    searchEngine: 'duckduckgo',
+    searchCustomUrl: null,
+    searchOpenInNewTab: false,
+    mochiProactiveBubbles: true,
+    bowlXRatio: 0.78,
+    bowlFoodLevel: 100,
+    bowlLastRefillAt: null,
+    bowlAutoRefillMins: 45,
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null,
+  };
 }
 
 export interface MochiThread extends BaseEntity {

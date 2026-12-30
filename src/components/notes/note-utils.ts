@@ -14,8 +14,29 @@ export function getNoteKindLabel(kind: NoteKind): string {
   return match ? match.label : 'Scratch';
 }
 
-export function extractNoteExcerpt(markdown: string, maxChars = 160): string {
-  const stripped = markdown
+export function extractNoteExcerpt(
+  markdown: string,
+  title?: string,
+  maxChars = 160,
+): string {
+  const normalizedTitle = (title ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  let source = markdown;
+
+  if (normalizedTitle) {
+    const lines = source.split(/\r?\n/);
+    const firstIdx = lines.findIndex((line) => line.trim().length > 0);
+    if (firstIdx !== -1) {
+      const headingMatch = lines[firstIdx].trim().match(/^#{1,6}\s+(.+?)\s*#*$/);
+      if (headingMatch) {
+        const headingText = headingMatch[1].replace(/\s+/g, ' ').trim().toLowerCase();
+        if (headingText === normalizedTitle) {
+          source = lines.slice(firstIdx + 1).join('\n');
+        }
+      }
+    }
+  }
+
+  const stripped = source
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^>\s?/gm, '')

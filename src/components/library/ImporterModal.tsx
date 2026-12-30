@@ -15,6 +15,7 @@ import {
   saveImportedBook,
   type ImportedBook,
 } from '@/lib/import';
+import { startBackgroundUrlImport } from '@/lib/import/background-import';
 import {
   COVER_ACCENTS,
   COVER_ACCENT_HEX,
@@ -92,7 +93,6 @@ export function ImporterModal({
 
   // URL tab state
   const [urlInput, setUrlInput] = useState('');
-  const [fetchingUrl, setFetchingUrl] = useState(false);
 
   // Optional pre-save streaming AI Tidy state
   const [tidying, setTidying] = useState(false);
@@ -173,37 +173,16 @@ export function ImporterModal({
     }
   };
 
-  const handleFetchUrl = async () => {
+  const handleFetchUrl = () => {
     const raw = urlInput.trim();
     if (!raw.startsWith('https://')) {
-      setError('Enter a full URL starting with https://.');
+      setError('Enter a full URL starting with https://');
       return;
     }
 
     setError(null);
-    setFetchingUrl(true);
-    try {
-      const res = await fetch('/api/import/url', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: raw }),
-      });
-      const data = (await res.json()) as ImportedBook & { error?: string };
-      if (!res.ok) {
-        setError(
-          data.error ||
-            'Could not fetch that URL. Download the .html or .epub and drop it in the File tab.',
-        );
-        return;
-      }
-      applyImported(data);
-    } catch {
-      setError(
-        'Could not reach the URL fetcher. Download the .html or .epub and drop it in the File tab.',
-      );
-    } finally {
-      setFetchingUrl(false);
-    }
+    startBackgroundUrlImport(raw, toast);
+    onClose();
   };
 
   const handleStartTidy = async () => {
@@ -347,7 +326,7 @@ export function ImporterModal({
 
   return (
     <div
-      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[rgba(16,20,29,0.78)] p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[rgba(0,0,0,0.78)] p-4 backdrop-blur-[2px]"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -485,7 +464,7 @@ export function ImporterModal({
               {tab === 'url' ? (
                 <div className="space-y-3">
                   <p className="text-[12.5px] leading-[1.5] text-[var(--ink-secondary)]">
-                    Direct fetch works best on open articles and some fic links. Sites behind Cloudflare may require downloading the .html or .epub file first.
+                    Supports AO3 works (multi-chapter) and web articles. Runs in the background so you can keep browsing.
                   </p>
                   <div className="flex gap-2">
                     <input
@@ -493,12 +472,14 @@ export function ImporterModal({
                       value={urlInput}
                       onChange={(e) => {
                         setUrlInput(e.target.value);
-                        if (error) setError(null);
+                        if (error) {
+                          setError(null);
+                        }
                       }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
                           e.preventDefault();
-                          void handleFetchUrl();
+                          handleFetchUrl();
                         }
                       }}
                       placeholder="https://archiveofourown.org/works/..."
@@ -506,11 +487,10 @@ export function ImporterModal({
                     />
                     <button
                       type="button"
-                      onClick={() => void handleFetchUrl()}
-                      disabled={fetchingUrl}
-                      className="h-[38px] shrink-0 rounded-md bg-[var(--accent-lamp)] px-3.5 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] disabled:opacity-60 active:scale-[0.97]"
+                      onClick={handleFetchUrl}
+                      className="h-[38px] shrink-0 rounded-md bg-[var(--accent-lamp)] px-3.5 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
                     >
-                      {fetchingUrl ? 'Fetching' : 'Fetch page'}
+                      Import URL
                     </button>
                   </div>
                 </div>
@@ -678,9 +658,12 @@ export function ImporterModal({
           )}
 
           {error ? (
-            <p className="rounded-md border border-[rgba(232,131,131,0.3)] bg-[var(--state-danger-bg)] px-3 py-2 text-[12.5px] text-[var(--state-danger)]">
-              {error}
-            </p>
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[rgba(232,131,131,0.3)] bg-[var(--state-danger-bg)] px-3 py-2 text-[12.5px] text-[var(--state-danger)]"
+            >
+              <p className="min-w-0 flex-1">{error}</p>
+            </div>
           ) : null}
         </div>
 

@@ -27,6 +27,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CartridgeCard } from '@/components/desk/CartridgeCard';
+import { DeskSearchBar } from '@/components/desk/DeskSearchBar';
 import { GlanceStrip } from '@/components/desk/GlanceStrip';
 import {
   PinFormPopover,
@@ -37,6 +38,7 @@ import {
   SORT_ORDER_GAP,
   computeReorderUpdates,
   copyTextToClipboard,
+  getLegacyAccentForShell,
   todayLocalIso,
   visualTypeForCategory,
 } from '@/components/desk/pin-utils';
@@ -45,6 +47,11 @@ import {
   AppContextMenu,
   type ContextMenuEntry,
 } from '@/components/ui/ContextMenu';
+import {
+  RevealGrid,
+  invalidateRevealGridCache,
+} from '@/components/ui/RevealGrid';
+import { AppTooltip, TooltipGroup } from '@/components/ui/Tooltip';
 import { db } from '@/lib/db/dexie';
 import {
   mutateLocal,
@@ -75,6 +82,7 @@ export function DeskCanvas() {
   const [todayIso, setTodayIso] = useState(() => todayLocalIso());
   const [deskFilter, setDeskFilter] = useState<DeskFilter>('all');
   const [formOpen, setFormOpen] = useState(false);
+  const [formFocusHex, setFormFocusHex] = useState(false);
   const [formInitialCategory, setFormInitialCategory] =
     useState<PinCategory>('dle');
   const [editingPin, setEditingPin] = useState<PinnedSite | null>(null);
@@ -107,6 +115,7 @@ export function DeskCanvas() {
 
   const closeForm = useCallback(() => {
     setFormOpen(false);
+    setFormFocusHex(false);
     if (pinParamOpen) {
       router.replace('/', { scroll: false });
     }
@@ -151,15 +160,39 @@ export function DeskCanvas() {
 
   const openAddForm = useCallback((initialCategory: PinCategory = 'dle') => {
     setEditingPin(null);
+    setFormFocusHex(false);
     setFormInitialCategory(initialCategory);
     setFormOpen(true);
   }, []);
 
   const openEditForm = useCallback((pin: PinnedSite) => {
     setEditingPin(pin);
+    setFormFocusHex(false);
     setFormInitialCategory(pin.category);
     setFormOpen(true);
   }, []);
+
+  const openEditCustomColorForm = useCallback((pin: PinnedSite) => {
+    setEditingPin(pin);
+    setFormFocusHex(true);
+    setFormInitialCategory(pin.category);
+    setFormOpen(true);
+  }, []);
+
+  const handleChangeShellColor = useCallback(
+    (pin: PinnedSite, shellColor: string) => {
+      void mutateLocal('pins', pin.id, (prev, now) => {
+        const base = prev ?? pin;
+        return {
+          ...base,
+          shellColor,
+          accentColor: getLegacyAccentForShell(shellColor, base.accentColor),
+          updatedAt: now,
+        };
+      });
+    },
+    [],
+  );
 
   useHotkey('n', () => openAddForm('dle'), { enabled: !isFormOpen });
   useHotkey('alt+n', () => openAddForm('dle'), {
@@ -262,6 +295,7 @@ export function DeskCanvas() {
             category: values.category,
             visualType,
             accentColor: values.accentColor,
+            shellColor: values.shellColor,
             description: values.description,
             sortOrder: nextSortOrder,
             updatedAt: now,
@@ -287,6 +321,7 @@ export function DeskCanvas() {
         category: values.category,
         visualType,
         accentColor: values.accentColor,
+        shellColor: values.shellColor,
         iconUrl: null,
         description: values.description,
         sortOrder: maxSort + SORT_ORDER_GAP,
@@ -314,10 +349,14 @@ export function DeskCanvas() {
   const handleGamesDragEnd = useCallback(
     (event: DragEndEvent) => {
       const { active, over } = event;
-      if (!over || active.id === over.id) return;
+      if (!over || active.id === over.id) {
+        invalidateRevealGridCache();
+        return;
+      }
       const fromIndex = gamePins.findIndex((pin) => pin.id === active.id);
       const toIndex = gamePins.findIndex((pin) => pin.id === over.id);
       applyReorderUpdates(computeReorderUpdates(gamePins, fromIndex, toIndex));
+      invalidateRevealGridCache();
     },
     [gamePins, applyReorderUpdates],
   );
@@ -325,10 +364,14 @@ export function DeskCanvas() {
   const handleDeskDragEnd = useCallback(
     (event: DragEndEvent) => {
       const { active, over } = event;
-      if (!over || active.id === over.id) return;
+      if (!over || active.id === over.id) {
+        invalidateRevealGridCache();
+        return;
+      }
       const fromIndex = deskPins.findIndex((pin) => pin.id === active.id);
       const toIndex = deskPins.findIndex((pin) => pin.id === over.id);
       applyReorderUpdates(computeReorderUpdates(deskPins, fromIndex, toIndex));
+      invalidateRevealGridCache();
     },
     [deskPins, applyReorderUpdates],
   );
@@ -392,32 +435,42 @@ export function DeskCanvas() {
       entries={canvasMenuEntries}
       className="min-h-[calc(100dvh-var(--utility-height)-var(--ledge-height)-24px)]"
     >
-      <div className="space-y-7">
+      <div className="mx-auto w-full max-w-[1200px] space-y-6">
         {/* Header Row */}
         <header className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="font-serif text-[24px] leading-[1.25] font-medium tracking-[-0.018em] text-[var(--ink-primary)]">
+          <h1 className="font-pixel text-[20px] leading-[1.2] font-normal tracking-[0.02em] text-[var(--ink-primary)]">
             Study desk
           </h1>
 
-          <div className="flex items-center gap-2">
-            <Link
-              href="/library?import=1"
-              className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[13px] font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
-            >
-              <Upload size={14} strokeWidth={1.75} aria-hidden="true" />
-              <span>Import file</span>
-            </Link>
+          <TooltipGroup>
+            <div className="flex items-center gap-2">
+              <AppTooltip content="Import file to library">
+                <Link
+                  href="/library?import=1"
+                  aria-label="Import file to library"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-glass)] text-[var(--ink-secondary)] transition-colors duration-150 hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
+                >
+                  <Upload size={15} strokeWidth={1.75} aria-hidden="true" />
+                </Link>
+              </AppTooltip>
 
-            <button
-              type="button"
-              onClick={() => openAddForm('dle')}
-              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[7px] bg-[var(--accent-lamp)] px-3 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
-            >
-              <Plus size={15} strokeWidth={2} aria-hidden="true" />
-              <span>Pin site</span>
-            </button>
-          </div>
+              <AppTooltip content="Pin website" shortcut="N">
+                <button
+                  type="button"
+                  aria-label="Pin website"
+                  onClick={() => openAddForm('dle')}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[7px] bg-[var(--accent-lamp)] px-3 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
+                >
+                  <Plus size={15} strokeWidth={2} aria-hidden="true" />
+                  <span>Pin site</span>
+                </button>
+              </AppTooltip>
+            </div>
+          </TooltipGroup>
         </header>
+
+        {/* Centered New-Tab Unified Web Search Bar (R3) */}
+        <DeskSearchBar />
 
         {/* Quiet 1-row Glance Strip (collapses when empty) */}
         <GlanceStrip />
@@ -428,7 +481,7 @@ export function DeskCanvas() {
             <div className="flex items-baseline gap-2.5">
               <h2
                 id="daily-games-heading"
-                className="text-[11px] leading-[1.2] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase"
+                className="font-pixel text-[10px] leading-[1.2] font-normal tracking-[0.06em] text-[var(--ink-muted)] uppercase"
               >
                 DAILY GAMES
               </h2>
@@ -437,14 +490,18 @@ export function DeskCanvas() {
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => openAddForm('dle')}
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[12.5px] font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
-            >
-              <Plus size={13} strokeWidth={2} aria-hidden="true" />
-              <span>Add</span>
-            </button>
+            <TooltipGroup>
+              <AppTooltip content="Add daily game">
+                <button
+                  type="button"
+                  aria-label="Add daily game"
+                  onClick={() => openAddForm('dle')}
+                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
+                >
+                  <Plus size={14} strokeWidth={2} aria-hidden="true" />
+                </button>
+              </AppTooltip>
+            </TooltipGroup>
           </div>
 
           {gamePins.length === 0 ? (
@@ -461,7 +518,7 @@ export function DeskCanvas() {
                 items={gamePins.map((pin) => pin.id)}
                 strategy={rectSortingStrategy}
               >
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(168px,1fr))] gap-[14px]">
+                <RevealGrid className="grid grid-cols-[repeat(auto-fill,minmax(168px,1fr))] gap-[14px]">
                   {gamePins.map((pin) => (
                     <CartridgeCard
                       key={pin.id}
@@ -470,6 +527,8 @@ export function DeskCanvas() {
                       onOpen={handleOpenPin}
                       onTogglePlayed={handleTogglePlayed}
                       onEdit={openEditForm}
+                      onEditCustomColor={openEditCustomColorForm}
+                      onChangeShellColor={handleChangeShellColor}
                       onCopyLink={handleCopyLink}
                       onMoveToDailyDesk={(target) =>
                         handleMoveToCategory(target, 'daily')
@@ -477,7 +536,7 @@ export function DeskCanvas() {
                       onDelete={handleDeletePin}
                     />
                   ))}
-                </div>
+                </RevealGrid>
               </SortableContext>
             </DndContext>
           )}
@@ -489,7 +548,7 @@ export function DeskCanvas() {
             <div className="flex items-baseline gap-2.5">
               <h2
                 id="daily-desk-heading"
-                className="text-[11px] leading-[1.2] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase"
+                className="font-pixel text-[10px] leading-[1.2] font-normal tracking-[0.06em] text-[var(--ink-muted)] uppercase"
               >
                 ACADEMIC &amp; DAILY DESK
               </h2>
@@ -524,16 +583,20 @@ export function DeskCanvas() {
                 })}
               </div>
 
-              <button
-                type="button"
-                onClick={() =>
-                  openAddForm(deskFilter === 'daily' ? 'daily' : 'academic')
-                }
-                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[12.5px] font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
-              >
-                <Plus size={13} strokeWidth={2} aria-hidden="true" />
-                <span>Add</span>
-              </button>
+              <TooltipGroup>
+                <AppTooltip content="Add desk site">
+                  <button
+                    type="button"
+                    aria-label="Add desk site"
+                    onClick={() =>
+                      openAddForm(deskFilter === 'daily' ? 'daily' : 'academic')
+                    }
+                    className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
+                  >
+                    <Plus size={14} strokeWidth={2} aria-hidden="true" />
+                  </button>
+                </AppTooltip>
+              </TooltipGroup>
             </div>
           </div>
 
@@ -553,7 +616,7 @@ export function DeskCanvas() {
                 items={visibleDeskPins.map((pin) => pin.id)}
                 strategy={rectSortingStrategy}
               >
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(188px,1fr))] gap-[14px]">
+                <RevealGrid className="grid grid-cols-[repeat(auto-fill,minmax(188px,1fr))] gap-[14px]">
                   {visibleDeskPins.map((pin) => (
                     <ReferenceFolderCard
                       key={pin.id}
@@ -561,11 +624,13 @@ export function DeskCanvas() {
                       onOpen={handleOpenPin}
                       onCopyLink={handleCopyLink}
                       onEdit={openEditForm}
+                      onEditCustomColor={openEditCustomColorForm}
+                      onChangeShellColor={handleChangeShellColor}
                       onMoveTo={handleMoveToCategory}
                       onDelete={handleDeletePin}
                     />
                   ))}
-                </div>
+                </RevealGrid>
               </SortableContext>
             </DndContext>
           )}
@@ -576,6 +641,7 @@ export function DeskCanvas() {
         open={isFormOpen}
         editingPin={activeEditingPin}
         initialCategory={activeInitialCategory}
+        focusHexOnOpen={!pinParamOpen && formFocusHex}
         onClose={closeForm}
         onSubmit={handleFormSubmit}
       />

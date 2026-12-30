@@ -2,8 +2,13 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 
 export const MAX_FETCH_BYTES = 5 * 1024 * 1024; // 5 MB
-export const MAX_REDIRECT_HOPS = 3;
-export const FETCH_TIMEOUT_MS = 15_000;
+export const MAX_REDIRECT_HOPS = 5;
+export const FETCH_TIMEOUT_MS = 25_000;
+const MAX_RETRY_ATTEMPTS = 3;
+const RETRY_BACKOFF_MS = [1500, 3000] as const;
+
+const CHROME_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 export class SsrfError extends Error {
   public readonly status: number;
@@ -220,6 +225,7 @@ export async function assertSafeUrl(
 export interface SafeFetchOptions {
   fetchImpl?: typeof fetch;
   lookupFn?: DnsLookupFn;
+  sleepFn?: (ms: number) => Promise<void>;
   maxBytes?: number;
   maxRedirects?: number;
   timeoutMs?: number;
@@ -232,12 +238,62 @@ export interface SafeFetchResult {
   contentType: string;
 }
 
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 525 || status === 502 || status === 503 || status === 504;
+}
+
+function isRetryableNetworkError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.name === 'AbortError' || err.name === 'TimeoutError') return true;
+  const code = (err as { code?: unknown; cause?: { code?: unknown } }).code
+    ?? (err as { cause?: { code?: unknown } }).cause?.code;
+  if (
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNRESET' ||
+    code === 'ENOTFOUND'
+  ) {
+    return true;
+  }
+  const msg = err.message.toUpperCase();
+  return (
+    msg.includes('ETIMEDOUT') ||
+    msg.includes('ECONNRESET') ||
+    msg.includes('ENOTFOUND') ||
+    msg.includes('TIMEOUT')
+  );
+}
+
+function buildRequestHeaders(targetUrl: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    'User-Agent': CHROME_USER_AGENT,
+    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9',
+    'Upgrade-Insecure-Requests': '1',
+  };
+  try {
+    const host = new URL(targetUrl).hostname.toLowerCase();
+    if (host === 'archiveofourown.org' || host.endsWith('.archiveofourown.org')) {
+      headers.Referer = 'https://archiveofourown.org/';
+    }
+  } catch {
+    // Ignore malformed URL here; assertSafeUrl already validated it.
+  }
+  return headers;
+}
+
 export async function safeFetchHtml(
   rawUrl: string,
   options?: SafeFetchOptions,
 ): Promise<SafeFetchResult> {
   const fetchImpl = options?.fetchImpl ?? fetch;
   const lookupFn = options?.lookupFn ?? defaultLookupAll;
+  const sleepFn = options?.sleepFn ?? defaultSleep;
   const maxBytes = options?.maxBytes ?? MAX_FETCH_BYTES;
   const maxRedirects = options?.maxRedirects ?? MAX_REDIRECT_HOPS;
   const timeoutMs = options?.timeoutMs ?? FETCH_TIMEOUT_MS;
@@ -245,15 +301,39 @@ export async function safeFetchHtml(
   let currentUrl = (await assertSafeUrl(rawUrl, lookupFn)).toString();
 
   for (let hop = 0; hop <= maxRedirects; hop += 1) {
-    const response = await fetchImpl(currentUrl, {
-      method: 'GET',
-      redirect: 'manual',
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        'User-Agent': 'arisium-reader/1.0 (personal desk importer)',
-        Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
-      },
-    });
+    let response: Response | null = null;
+    let lastNetworkError: unknown = null;
+
+    for (let attempt = 1; attempt <= MAX_RETRY_ATTEMPTS; attempt += 1) {
+      try {
+        response = await fetchImpl(currentUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(timeoutMs),
+          headers: buildRequestHeaders(currentUrl),
+        });
+        lastNetworkError = null;
+      } catch (err) {
+        if (err instanceof SsrfError) throw err;
+        lastNetworkError = err;
+        if (attempt < MAX_RETRY_ATTEMPTS && isRetryableNetworkError(err)) {
+          await sleepFn(RETRY_BACKOFF_MS[attempt - 1] ?? 3000);
+          continue;
+        }
+        throw err;
+      }
+
+      if (isRetryableStatus(response.status) && attempt < MAX_RETRY_ATTEMPTS) {
+        await response.body?.cancel().catch(() => {});
+        await sleepFn(RETRY_BACKOFF_MS[attempt - 1] ?? 3000);
+        continue;
+      }
+      break;
+    }
+
+    if (!response) {
+      throw lastNetworkError ?? new SsrfError('Could not fetch that URL.', 502);
+    }
 
     if (
       response.status === 301 ||
@@ -274,7 +354,13 @@ export async function safeFetchHtml(
       continue;
     }
 
-    if (response.status === 429 || response.status === 525 || response.status === 403) {
+    if (
+      response.status === 403 ||
+      response.status === 404 ||
+      response.status === 429 ||
+      isRetryableStatus(response.status)
+    ) {
+      await response.body?.cancel().catch(() => {});
       return {
         html: '',
         finalUrl: currentUrl,

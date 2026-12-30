@@ -1,10 +1,15 @@
 'use client';
 
+import type { CSSProperties } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
+import { RotateCcw } from 'lucide-react';
+import { SettingSwitch } from '@/components/settings/SettingSwitch';
+import { AppTooltip, TooltipGroup } from '@/components/ui/Tooltip';
 import { db } from '@/lib/db/dexie';
 import { mutateLocal } from '@/lib/db/mutations';
+import { useToast } from '@/lib/hooks/use-toast';
 import {
-  DEFAULT_READER_PREFS,
+  createDefaultMochiState,
   type MochiActivityLevel,
   type MochiState,
 } from '@/lib/types';
@@ -18,89 +23,18 @@ const ACTIVITY_OPTIONS: ReadonlyArray<{
   { id: 'hyper', label: 'Hyper' },
 ] as const;
 
-function buildBaseMochiState(now: number): MochiState {
-  return {
-    id: 'singleton',
-    energy: 88,
-    boredom: 18,
-    affection: 76,
-    lastTickAt: now,
-    lastFedAt: null,
-    posXRatio: 0.55,
-    activityLevel: 'normal',
-    stayHere: false,
-    sfxEnabled: false,
-    proactiveNudgesEnabled: true,
-    showAmbientGreetings: true,
-    readerPrefs: { ...DEFAULT_READER_PREFS },
-    createdAt: now,
-    updatedAt: now,
-    deletedAt: null,
-  };
-}
-
-function SettingSwitch({
-  id,
-  label,
-  description,
-  checked,
-  disabled,
-  badge,
-  onChange,
-}: {
-  id: string;
-  label: string;
-  description: string;
-  checked: boolean;
-  disabled?: boolean;
-  badge?: string;
-  onChange?: (next: boolean) => void;
-}) {
-  return (
-    <div className="flex items-start justify-between gap-4 py-2.5">
-      <div className="min-w-0 space-y-0.5">
-        <div className="flex items-center gap-2">
-          <label
-            htmlFor={id}
-            className={`text-[13.5px] font-medium ${
-              disabled
-                ? 'text-[var(--ink-muted)]'
-                : 'cursor-pointer text-[var(--ink-primary)]'
-            }`}
-          >
-            {label}
-          </label>
-          {badge ? (
-            <span className="rounded-[4px] bg-[var(--bg-inset)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-muted)]">
-              {badge}
-            </span>
-          ) : null}
-        </div>
-        <p className="text-[12.5px] leading-[1.4] text-[var(--ink-muted)]">
-          {description}
-        </p>
-      </div>
-
-      <input
-        id={id}
-        type="checkbox"
-        role="switch"
-        checked={checked}
-        disabled={disabled}
-        onChange={(event) => onChange?.(event.target.checked)}
-        className="mt-1 h-4 w-4 shrink-0 cursor-pointer accent-[var(--accent-lamp)] disabled:cursor-not-allowed disabled:opacity-50"
-      />
-    </div>
-  );
-}
+const REFILL_INTERVAL_OPTIONS = [15, 30, 45, 60, 120] as const;
 
 export function MochiPrefsCard() {
+  const { toast } = useToast();
   const mochi = useLiveQuery(() => db.mochiState.get('singleton'), [], undefined);
 
   const activityLevel = mochi?.activityLevel ?? 'normal';
   const stayHere = mochi?.stayHere ?? false;
   const quietStudyMode = !(mochi?.proactiveNudgesEnabled ?? true);
+  const proactiveBubbles = mochi?.mochiProactiveBubbles ?? true;
   const showAmbientGreetings = mochi?.showAmbientGreetings ?? true;
+  const bowlAutoRefillMins = mochi?.bowlAutoRefillMins ?? 45;
 
   const updateMochi = (
     patch: Partial<
@@ -109,30 +43,40 @@ export function MochiPrefsCard() {
         | 'activityLevel'
         | 'stayHere'
         | 'proactiveNudgesEnabled'
+        | 'mochiProactiveBubbles'
         | 'showAmbientGreetings'
+        | 'bowlAutoRefillMins'
+        | 'bowlXRatio'
       >
     >,
   ) => {
     void mutateLocal('mochiState', 'singleton', (prev, now) => {
-      const base = prev ?? buildBaseMochiState(now);
+      const base = prev ?? createDefaultMochiState(now);
       return { ...base, ...patch, updatedAt: now };
     });
   };
 
+  function handleResetBowlPosition() {
+    updateMochi({ bowlXRatio: 0.78 });
+    toast({ message: 'Bowl returned to the right edge.', durationMs: 3000 });
+  }
+
   return (
     <section
       id="mochi"
-      className="space-y-4 rounded-[10px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-6 py-5"
+      data-reveal-card
+      style={{ '--reveal-radius': '10px' } as CSSProperties}
+      className="reveal-card space-y-3 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-glass)] p-4 backdrop-blur-md"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-[11px] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-pixel text-[10px] leading-[1.2] font-normal tracking-[0.06em] text-[var(--ink-muted)] uppercase">
           MOCHI COMPANION
         </h2>
 
         <div
           role="group"
           aria-label="Mochi activity level"
-          className="flex items-center gap-1 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5"
+          className="flex items-center gap-0.5 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5"
         >
           {ACTIVITY_OPTIONS.map((option) => {
             const active = activityLevel === option.id;
@@ -142,7 +86,7 @@ export function MochiPrefsCard() {
                 type="button"
                 aria-pressed={active}
                 onClick={() => updateMochi({ activityLevel: option.id })}
-                className={`h-6 cursor-pointer rounded-[5px] px-2.5 text-[12px] font-medium transition-colors duration-150 active:scale-[0.97] ${
+                className={`h-6 cursor-pointer rounded-[5px] px-2.5 text-[12px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] active:scale-[0.97] ${
                   active
                     ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)]'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]'
@@ -158,8 +102,8 @@ export function MochiPrefsCard() {
       <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
         <SettingSwitch
           id="mochi-stay-here"
-          label="Stay on current perch"
-          description="Keep Mochi resting in place along the desk ledge without patrolling."
+          label="Stay on perch"
+          description="Keep Mochi resting in place without patrolling the ledge."
           checked={stayHere}
           onChange={(next) => updateMochi({ stayHere: next })}
         />
@@ -173,21 +117,63 @@ export function MochiPrefsCard() {
         />
 
         <SettingSwitch
+          id="mochi-proactive-bubbles"
+          label="Proactive speech bubbles"
+          description="Allow short reminders above Mochi when not in quiet study mode."
+          checked={proactiveBubbles}
+          disabled={quietStudyMode}
+          onChange={(next) => updateMochi({ mochiProactiveBubbles: next })}
+        />
+
+        <SettingSwitch
           id="mochi-greetings"
-          label="Show ambient greetings"
+          label="Ambient greetings"
           description="Display short wake bubbles when returning after an absence."
           checked={showAmbientGreetings}
           onChange={(next) => updateMochi({ showAmbientGreetings: next })}
         />
 
-        <SettingSwitch
-          id="mochi-sfx"
-          label="Sound effects"
-          description="Optional synthesized purr and trill cues."
-          checked={false}
-          disabled
-          badge="Planned for post-v1"
-        />
+        <div className="flex items-center justify-between gap-3 py-1.5 pt-2.5">
+          <label
+            htmlFor="mochi-bowl-refill"
+            className="text-[13px] font-medium text-[var(--ink-primary)]"
+          >
+            Bowl auto-refill
+          </label>
+
+          <div className="flex items-center gap-1.5">
+            <select
+              id="mochi-bowl-refill"
+              value={bowlAutoRefillMins}
+              onChange={(event) => {
+                const parsed = Number(event.target.value);
+                if (Number.isFinite(parsed)) {
+                  updateMochi({ bowlAutoRefillMins: parsed });
+                }
+              }}
+              className="tnum h-7 cursor-pointer rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-inset)] px-2 font-mono text-[12px] text-[var(--ink-primary)] focus-visible:border-[var(--border-focus)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)]"
+            >
+              {REFILL_INTERVAL_OPTIONS.map((mins) => (
+                <option key={mins} value={mins}>
+                  {mins}m
+                </option>
+              ))}
+            </select>
+
+            <TooltipGroup>
+              <AppTooltip content="Reset bowl position">
+                <button
+                  type="button"
+                  aria-label="Reset bowl position"
+                  onClick={handleResetBowlPosition}
+                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--ink-secondary)] transition-colors duration-150 hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] active:scale-[0.96]"
+                >
+                  <RotateCcw size={13.5} strokeWidth={1.75} aria-hidden="true" />
+                </button>
+              </AppTooltip>
+            </TooltipGroup>
+          </div>
+        </div>
       </div>
     </section>
   );

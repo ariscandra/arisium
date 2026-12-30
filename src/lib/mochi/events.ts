@@ -52,6 +52,47 @@ export const PET_REACTION_TO_ANIM: Readonly<
 
 export type MochiNudgeKind = 'lightbulb' | 'sparkle' | 'fish' | 'alert';
 
+export type MochiBubbleTriggerId =
+  | 'calendar_reconnect'
+  | 'daily_dles'
+  | 'tasks_due'
+  | 'unfinished_reading'
+  | 'bowl_care'
+  | 'focus_late_night';
+
+export interface MochiChatRect {
+  open: boolean;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  viewportWidth: number;
+}
+
+export interface MochiBowlStatePayload {
+  x: number;
+  xRatio: number;
+  foodLevel: number;
+  state: 'full' | 'half' | 'empty' | 'refill_sparkle';
+  lastRefillAt: number | null;
+  reason?:
+    | 'init'
+    | 'drag'
+    | 'eat'
+    | 'manual_refill'
+    | 'auto_refill'
+    | 'reset';
+}
+
+export interface MochiBubbleActionPayload {
+  triggerId: MochiBubbleTriggerId;
+  actionType: 'navigate' | 'open_url' | 'refill_bowl' | 'open_chat' | 'dismiss';
+  href?: string;
+  url?: string;
+  pinId?: string;
+  prompt?: string;
+}
+
 export interface MochiBridgeSnapshot {
   x: number;
   dir: 1 | -1;
@@ -61,6 +102,9 @@ export interface MochiBridgeSnapshot {
   affection: number;
   activity: string;
   chatOpen: boolean;
+  chatRect: MochiChatRect;
+  bowlX: number;
+  bowlFoodLevel: number;
   streaming: boolean;
   nudgeActive: boolean;
   nudgeKind: MochiNudgeKind | null;
@@ -96,13 +140,23 @@ export interface WorkspaceEventMap {
       | 'ledge'
       | 'hotkey'
       | 'nudge'
+      | 'bubble'
       | 'quote'
       | 'context-menu'
       | 'command-palette';
   };
   'mochi:chat-state': { open: boolean };
+  'mochi:chat-rect': MochiChatRect;
+  'mochi:bowl-state': MochiBowlStatePayload;
+  'mochi:bubble-action': MochiBubbleActionPayload;
   'mochi:feed-treat': {
-    source?: 'bowl' | 'middle-click' | 'context-menu' | 'nudge' | 'canvas-menu';
+    source?:
+      | 'bowl'
+      | 'button'
+      | 'middle-click'
+      | 'context-menu'
+      | 'nudge'
+      | 'canvas-menu';
     x?: number;
   };
   'mochi:tidy-preview': {
@@ -141,6 +195,15 @@ export const MOCHI_QUOTE_STORAGE_KEY = 'arisium:mochi-quote';
 const MAX_RECENT_ACTIONS = 5;
 const MAX_ACTION_CHARS = 80;
 
+const DEFAULT_CHAT_RECT: MochiChatRect = {
+  open: false,
+  left: 0,
+  top: 0,
+  width: 0,
+  height: 0,
+  viewportWidth: 1280,
+};
+
 class WorkspaceEventBusImpl {
   private listeners = new Map<
     WorkspaceEventName,
@@ -156,6 +219,9 @@ class WorkspaceEventBusImpl {
     affection: 50,
     activity: 'sitting',
     chatOpen: false,
+    chatRect: { ...DEFAULT_CHAT_RECT },
+    bowlX: 960,
+    bowlFoodLevel: 100,
     streaming: false,
     nudgeActive: false,
     nudgeKind: null,
@@ -222,7 +288,31 @@ class WorkspaceEventBusImpl {
       }
       case 'mochi:chat-state': {
         const p = payload as WorkspaceEventMap['mochi:chat-state'];
-        this.snapshot = { ...this.snapshot, chatOpen: p.open };
+        this.snapshot = {
+          ...this.snapshot,
+          chatOpen: p.open,
+          chatRect: p.open
+            ? { ...this.snapshot.chatRect, open: true }
+            : { ...this.snapshot.chatRect, open: false },
+        };
+        break;
+      }
+      case 'mochi:chat-rect': {
+        const p = payload as WorkspaceEventMap['mochi:chat-rect'];
+        this.snapshot = {
+          ...this.snapshot,
+          chatOpen: p.open,
+          chatRect: { ...p },
+        };
+        break;
+      }
+      case 'mochi:bowl-state': {
+        const p = payload as WorkspaceEventMap['mochi:bowl-state'];
+        this.snapshot = {
+          ...this.snapshot,
+          bowlX: p.x,
+          bowlFoodLevel: p.foodLevel,
+        };
         break;
       }
       case 'ai:streaming': {
@@ -305,6 +395,9 @@ class WorkspaceEventBusImpl {
       affection: 50,
       activity: 'sitting',
       chatOpen: false,
+      chatRect: { ...DEFAULT_CHAT_RECT },
+      bowlX: 960,
+      bowlFoodLevel: 100,
       streaming: false,
       nudgeActive: false,
       nudgeKind: null,

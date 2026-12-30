@@ -8,11 +8,17 @@ import {
   Copy,
   ExternalLink,
   FolderInput,
+  Palette,
   Pencil,
   Trash2,
 } from 'lucide-react';
 import { SiteFavicon } from '@/components/desk/SiteFavicon';
-import { getHost, getShellVar } from '@/components/desk/pin-utils';
+import {
+  OLED_SHELL_SWATCHES,
+  getCanonicalShellPreset,
+  getHost,
+  resolvePinShell,
+} from '@/components/desk/pin-utils';
 import {
   AppContextMenu,
   type ContextMenuEntry,
@@ -25,6 +31,8 @@ export interface CartridgeCardProps {
   onOpen: (pin: PinnedSite) => void;
   onTogglePlayed: (pin: PinnedSite) => void;
   onEdit: (pin: PinnedSite) => void;
+  onEditCustomColor: (pin: PinnedSite) => void;
+  onChangeShellColor: (pin: PinnedSite, shellColor: string) => void;
   onCopyLink: (pin: PinnedSite) => void;
   onMoveToDailyDesk: (pin: PinnedSite) => void;
   onDelete: (pin: PinnedSite) => void;
@@ -36,6 +44,8 @@ export function CartridgeCard({
   onOpen,
   onTogglePlayed,
   onEdit,
+  onEditCustomColor,
+  onChangeShellColor,
   onCopyLink,
   onMoveToDailyDesk,
   onDelete,
@@ -51,13 +61,23 @@ export function CartridgeCard({
 
   const isPlayedToday = pin.playedDate === todayIso;
   const host = getHost(pin.url);
+  const shell = resolvePinShell(pin);
+  const activePreset =
+    shell.id === 'custom'
+      ? null
+      : getCanonicalShellPreset(pin.shellColor, pin.accentColor);
 
-  const style: CSSProperties = {
+  const style = {
     transform: CSS.Transform.toString(transform),
     transition,
-    backgroundColor: getShellVar(pin.accentColor),
+    backgroundColor: shell.fill,
+    borderColor: isDragging ? 'var(--border-warm)' : shell.rim,
+    boxShadow: isDragging
+      ? `0 14px 28px rgba(0, 0, 0, 0.72), inset 0 -2px 0 ${shell.shadow}`
+      : `inset 0 -2px 0 ${shell.shadow}`,
     zIndex: isDragging ? 30 : undefined,
-  };
+    '--reveal-radius': '8px 18px 8px 8px',
+  } as CSSProperties;
 
   const menuEntries: ContextMenuEntry[] = [
     {
@@ -84,6 +104,32 @@ export function CartridgeCard({
       icon: Pencil,
       shortcut: 'E',
       onSelect: () => onEdit(pin),
+    },
+    {
+      kind: 'submenu',
+      id: 'shell-color',
+      label: 'Shell color',
+      icon: Palette,
+      items: [
+        ...OLED_SHELL_SWATCHES.map((swatch) => ({
+          kind: 'item' as const,
+          id: `shell-${swatch.id}`,
+          label: swatch.label,
+          swatchColor: swatch.fill,
+          swatchRim: swatch.rim,
+          checked: activePreset === swatch.id,
+          onSelect: () => onChangeShellColor(pin, swatch.id),
+        })),
+        { kind: 'separator' as const, id: 'sep-shell-custom' },
+        {
+          kind: 'item' as const,
+          id: 'shell-custom',
+          label: 'Custom color...',
+          icon: Palette,
+          checked: shell.id === 'custom',
+          onSelect: () => onEditCustomColor(pin),
+        },
+      ],
     },
     {
       kind: 'item',
@@ -147,16 +193,18 @@ export function CartridgeCard({
         {...listeners}
         role="button"
         tabIndex={0}
+        data-reveal-card
+        data-reveal-dragging={isDragging ? 'true' : undefined}
         aria-label={`${pin.title}, ${isPlayedToday ? 'played today' : 'not played today'}`}
         onKeyDown={handleKeyDown}
         onClick={() => {
           if (isDragging) return;
           onOpen(pin);
         }}
-        className={`group relative flex h-[146px] w-full cursor-pointer flex-col justify-between rounded-[8px_18px_8px_8px] border border-[rgba(255,255,255,0.08)] p-[10px] text-left select-none outline-none transition-[transform,border-color,box-shadow] duration-[180ms] ease-[var(--ease-settle)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] active:scale-[0.97] active:duration-[120ms] ${
+        className={`reveal-card group relative flex h-[146px] w-full cursor-pointer flex-col justify-between rounded-[8px_18px_8px_8px] border border-[rgba(255,255,255,0.08)] p-[10px] text-left select-none outline-none transition-[transform,border-color,box-shadow] duration-[180ms] ease-[var(--ease-settle)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] active:scale-[0.97] active:duration-[120ms] ${
           isDragging
-            ? 'scale-[1.02] border-[var(--border-warm)] shadow-[0_14px_28px_rgba(4,6,12,0.55)] opacity-90'
-            : 'hover:-translate-y-1 hover:border-[var(--border-warm)] hover:shadow-[0_10px_22px_rgba(5,8,14,0.45)]'
+            ? 'scale-[1.02] border-[var(--border-warm)] shadow-[0_14px_28px_rgba(0,0,0,0.72)] opacity-90'
+            : 'hover:-translate-y-1 hover:border-[var(--border-warm)] hover:shadow-[0_10px_22px_rgba(0,0,0,0.62)]'
         }`}
       >
         {/* Top cartridge margin: accessible 24x24px LED hit target + 3 subtle 2px grip grooves */}
@@ -186,13 +234,18 @@ export function CartridgeCard({
                 event.stopPropagation();
               }
             }}
-            className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none hover:bg-[rgba(16,20,29,0.28)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--border-focus)] active:scale-[0.94]"
+            className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none hover:bg-[rgba(0,0,0,0.34)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--border-focus)] active:scale-[0.94]"
           >
             <span
+              style={
+                isPlayedToday
+                  ? undefined
+                  : { backgroundColor: shell.ledWellBg }
+              }
               className={`h-[7px] w-[7px] rounded-full transition-shadow duration-150 ${
                 isPlayedToday
-                  ? 'bg-[var(--state-success)] shadow-[0_0_6px_rgba(126,198,153,0.45)]'
-                  : 'bg-[#10141D] shadow-[inset_0_1px_1px_rgba(0,0,0,0.65)]'
+                  ? 'bg-[var(--state-success)] shadow-[0_0_6px_rgba(126,198,153,0.5)]'
+                  : 'shadow-[inset_0_1px_1px_rgba(0,0,0,0.65)]'
               }`}
             />
           </button>
@@ -201,9 +254,18 @@ export function CartridgeCard({
             aria-hidden="true"
             className="flex flex-col gap-[3px] transition-transform duration-[180ms] ease-[var(--ease-settle)] group-hover:-translate-x-[2px]"
           >
-            <span className="h-[2px] w-7 rounded-full bg-[rgba(16,20,29,0.34)]" />
-            <span className="h-[2px] w-7 rounded-full bg-[rgba(16,20,29,0.34)]" />
-            <span className="h-[2px] w-7 rounded-full bg-[rgba(16,20,29,0.34)]" />
+            <span
+              style={{ backgroundColor: shell.grooveColor }}
+              className="h-[2px] w-7 rounded-full"
+            />
+            <span
+              style={{ backgroundColor: shell.grooveColor }}
+              className="h-[2px] w-7 rounded-full"
+            />
+            <span
+              style={{ backgroundColor: shell.grooveColor }}
+              className="h-[2px] w-7 rounded-full"
+            />
           </div>
         </div>
 
@@ -214,7 +276,7 @@ export function CartridgeCard({
               url={pin.url}
               title={pin.title}
               iconUrl={pin.iconUrl}
-              accentColor={pin.accentColor}
+              accentColor={shell.fill}
               size={18}
               tone="paper"
             />

@@ -29,6 +29,9 @@ import {
 } from '@/components/library/ImporterModal';
 import { RoomCanvas } from '@/components/shell/RoomCanvas';
 import { AppContextMenu, type ContextMenuEntry } from '@/components/ui/ContextMenu';
+import { GlideHighlightList } from '@/components/ui/GlideHighlightList';
+import { RevealGrid } from '@/components/ui/RevealGrid';
+import { AppTooltip, TooltipGroup } from '@/components/ui/Tooltip';
 import { db } from '@/lib/db/dexie';
 import { mutateLocal, restoreLocal, softDeleteLocal } from '@/lib/db/mutations';
 import { exportBookMarkdown, importFile, type ImportedBook } from '@/lib/import';
@@ -316,12 +319,17 @@ function LibraryShelfContent() {
       entries={emptyCanvasMenu}
       className="min-h-[calc(100dvh-160px)]"
     >
-      <div className="view-canvas space-y-5">
+      <div className="view-canvas mx-auto w-full max-w-[1200px] space-y-5">
         {/* Header row */}
         <header className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="font-serif text-[24px] leading-[1.25] font-medium tracking-[-0.018em] text-[var(--ink-primary)]">
-            Reading library
-          </h1>
+          <div className="flex items-baseline gap-3">
+            <h1 className="font-pixel text-[20px] leading-[1.2] font-normal tracking-[0.02em] text-[var(--ink-primary)]">
+              Reading library
+            </h1>
+            <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
+              {allDocs.length}
+            </span>
+          </div>
 
           <div className="flex items-center gap-2.5">
             <div className="relative">
@@ -402,36 +410,40 @@ function LibraryShelfContent() {
                 {tagMenuOpen ? (
                   <div
                     role="menu"
-                    className="absolute top-9 left-0 z-[var(--z-popover)] min-w-[160px] rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-elevated)] p-1 shadow-[0_12px_28px_rgba(4,7,13,0.5)]"
+                    className="absolute top-9 left-0 z-[var(--z-popover)] min-w-[160px] rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] p-1 shadow-[0_12px_28px_rgba(0,0,0,0.72)] backdrop-blur-xl"
                   >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedTag(null);
-                        setTagMenuOpen(false);
-                      }}
-                      className="flex h-7 w-full items-center rounded px-2 text-left text-[12.5px] text-[var(--ink-secondary)] hover:bg-[var(--accent-lamp-soft)] hover:text-[var(--ink-primary)]"
-                    >
-                      All tags
-                    </button>
-                    {allTags.map((tag) => (
+                    <GlideHighlightList glideRadius="5px">
                       <button
-                        key={tag}
                         type="button"
+                        data-glide-item
                         onClick={() => {
-                          setSelectedTag(tag);
-                          setFilter('all');
+                          setSelectedTag(null);
                           setTagMenuOpen(false);
                         }}
-                        className={`flex h-7 w-full items-center rounded px-2 text-left text-[12.5px] hover:bg-[var(--accent-lamp-soft)] ${
-                          selectedTag === tag
-                            ? 'text-[var(--accent-lamp)]'
-                            : 'text-[var(--ink-primary)]'
-                        }`}
+                        className="relative z-[1] flex h-7 w-full cursor-pointer items-center rounded px-2 text-left text-[12.5px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                       >
-                        {tag}
+                        All tags
                       </button>
-                    ))}
+                      {allTags.map((tag) => (
+                        <button
+                          key={tag}
+                          type="button"
+                          data-glide-item
+                          onClick={() => {
+                            setSelectedTag(tag);
+                            setFilter('all');
+                            setTagMenuOpen(false);
+                          }}
+                          className={`relative z-[1] flex h-7 w-full cursor-pointer items-center rounded px-2 text-left text-[12.5px] ${
+                            selectedTag === tag
+                              ? 'bg-[rgba(242,184,102,0.06)] text-[var(--accent-lamp)]'
+                              : 'text-[var(--ink-primary)]'
+                          }`}
+                        >
+                          {tag}
+                        </button>
+                      ))}
+                    </GlideHighlightList>
                   </div>
                 ) : null}
               </div>
@@ -451,34 +463,40 @@ function LibraryShelfContent() {
               <option value="words">Word count</option>
             </select>
 
-            <div className="inline-flex h-7 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5">
-              <button
-                type="button"
-                onClick={() => setViewMode('grid')}
-                aria-label="Grid view"
-                title="Grid view"
-                className={`inline-flex h-6 w-6 items-center justify-center rounded ${
-                  viewMode === 'grid'
-                    ? 'bg-[var(--bg-surface)] text-[var(--accent-lamp)]'
-                    : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
-                }`}
-              >
-                <Grid2x2 size={13} strokeWidth={1.75} />
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('list')}
-                aria-label="List view"
-                title="List view"
-                className={`inline-flex h-6 w-6 items-center justify-center rounded ${
-                  viewMode === 'list'
-                    ? 'bg-[var(--bg-surface)] text-[var(--accent-lamp)]'
-                    : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
-                }`}
-              >
-                <List size={13} strokeWidth={1.75} />
-              </button>
-            </div>
+            <TooltipGroup>
+              <div className="inline-flex h-8 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5">
+                <AppTooltip content="Grid view">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('grid')}
+                    aria-label="Grid view"
+                    aria-pressed={viewMode === 'grid'}
+                    className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded ${
+                      viewMode === 'grid'
+                        ? 'bg-[var(--bg-surface)] text-[var(--accent-lamp)]'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    <Grid2x2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                </AppTooltip>
+                <AppTooltip content="List view">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('list')}
+                    aria-label="List view"
+                    aria-pressed={viewMode === 'list'}
+                    className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded ${
+                      viewMode === 'list'
+                        ? 'bg-[var(--bg-surface)] text-[var(--accent-lamp)]'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    <List size={14} strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                </AppTooltip>
+              </div>
+            </TooltipGroup>
           </div>
         </div>
 
@@ -512,7 +530,7 @@ function LibraryShelfContent() {
             </p>
           </div>
         ) : viewMode === 'grid' ? (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(172px,172px))] gap-5">
+          <RevealGrid className="grid grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-4">
             {filteredDocs.map((doc) => (
               <BookCard
                 key={doc.id}
@@ -523,81 +541,82 @@ function LibraryShelfContent() {
                 onDelete={(d) => void handleDelete(d)}
               />
             ))}
-          </div>
+          </RevealGrid>
         ) : (
           <div
             data-lenis-prevent
-            className="overflow-x-auto rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+            className="overflow-x-auto rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-glass)] backdrop-blur-md"
           >
-            <table className="w-full min-w-[640px] border-collapse text-left">
-              <thead>
-                <tr className="border-b border-[var(--border-subtle)] text-[11px] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase">
-                  <th className="px-4 py-2.5">Title</th>
-                  <th className="px-3 py-2.5">Author</th>
-                  <th className="px-3 py-2.5">Source</th>
-                  <th className="px-3 py-2.5 text-right">Chapters</th>
-                  <th className="px-3 py-2.5 text-right">Words</th>
-                  <th className="px-3 py-2.5">Progress</th>
-                  <th className="px-4 py-2.5 text-right">Last read</th>
-                </tr>
-              </thead>
-              <tbody>
+            <div className="min-w-[640px]">
+              <div className="font-pixel grid grid-cols-[minmax(200px,2fr)_minmax(100px,1fr)_64px_76px_76px_112px_92px] items-center border-b border-[var(--border-subtle)] text-[10px] leading-[1.2] font-normal tracking-[0.06em] text-[var(--ink-muted)] uppercase">
+                <span className="px-4 py-2.5">Title</span>
+                <span className="px-3 py-2.5">Author</span>
+                <span className="px-3 py-2.5">Source</span>
+                <span className="px-3 py-2.5 text-right">Chapters</span>
+                <span className="px-3 py-2.5 text-right">Words</span>
+                <span className="px-3 py-2.5">Progress</span>
+                <span className="px-4 py-2.5 text-right">Last read</span>
+              </div>
+              <GlideHighlightList
+                role="list"
+                aria-label="Library books"
+                glideRadius="6px"
+                className="p-1"
+              >
                 {filteredDocs.map((doc) => {
                   const colors = getCoverColors(doc.coverAccent);
                   return (
-                    <tr
+                    <Link
                       key={doc.id}
-                      className="border-b border-[var(--border-subtle)] last:border-b-0 transition-colors duration-100 hover:bg-[var(--bg-elevated)]"
+                      href={`/library/${doc.id}`}
+                      role="listitem"
+                      data-glide-item
+                      className="relative z-[1] grid grid-cols-[minmax(200px,2fr)_minmax(100px,1fr)_64px_76px_76px_112px_92px] items-center rounded-[6px] text-left transition-colors duration-100"
                     >
-                      <td className="px-4 py-2.5">
-                        <Link
-                          href={`/library/${doc.id}`}
-                          className="flex items-center gap-2.5 font-serif text-[14.5px] font-medium text-[var(--ink-primary)] hover:text-[var(--accent-lamp)]"
-                        >
-                          <span
-                            style={{ backgroundColor: colors.body }}
-                            className="h-4 w-1.5 shrink-0 rounded-sm"
-                            aria-hidden="true"
+                      <span className="flex min-w-0 items-center gap-2.5 px-3 py-2 font-serif text-[14.5px] font-medium text-[var(--ink-primary)]">
+                        <span
+                          style={{ backgroundColor: colors.body }}
+                          className="h-4 w-1.5 shrink-0 rounded-sm"
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{doc.title}</span>
+                        {doc.isBookmarked ? (
+                          <Bookmark
+                            size={12}
+                            className="shrink-0 fill-[var(--accent-lamp)] text-[var(--accent-lamp)]"
+                            aria-label="Bookmarked"
                           />
-                          <span className="truncate">{doc.title}</span>
-                          {doc.isBookmarked ? (
-                            <Bookmark
-                              size={12}
-                              className="shrink-0 fill-[var(--accent-lamp)] text-[var(--accent-lamp)]"
-                              aria-label="Bookmarked"
-                            />
-                          ) : null}
-                        </Link>
-                      </td>
-                      <td className="px-3 py-2.5 text-[12.5px] text-[var(--ink-secondary)]">
+                        ) : null}
+                      </span>
+                      <span className="truncate px-3 py-2 text-[12.5px] text-[var(--ink-secondary)]">
                         {doc.author || 'Unknown'}
-                      </td>
-                      <td className="px-3 py-2.5 font-mono text-[11px] uppercase text-[var(--ink-muted)]">
+                      </span>
+                      <span className="px-3 py-2 font-mono text-[11px] uppercase text-[var(--ink-muted)]">
                         {doc.sourceType}
-                      </td>
-                      <td className="tnum px-3 py-2.5 text-right font-mono text-[11.5px] text-[var(--ink-secondary)]">
+                      </span>
+                      <span className="tnum px-3 py-2 text-right font-mono text-[11.5px] text-[var(--ink-secondary)]">
                         {doc.chapterCount}
-                      </td>
-                      <td className="tnum px-3 py-2.5 text-right font-mono text-[11.5px] text-[var(--ink-secondary)]">
+                      </span>
+                      <span className="tnum px-3 py-2 text-right font-mono text-[11.5px] text-[var(--ink-secondary)]">
                         {formatWordCount(doc.wordCount)}
-                      </td>
-                      <td className="tnum px-3 py-2.5 font-mono text-[11.5px] text-[var(--ink-secondary)]">
+                      </span>
+                      <span className="tnum truncate px-3 py-2 font-mono text-[11.5px] text-[var(--ink-secondary)]">
                         {formatShortProgress(doc)}
-                      </td>
-                      <td className="tnum px-4 py-2.5 text-right font-mono text-[11.5px] text-[var(--ink-muted)]">
+                      </span>
+                      <span className="tnum px-3 py-2 text-right font-mono text-[11.5px] text-[var(--ink-muted)]">
                         {formatRelativeDate(doc.lastReadAt)}
-                      </td>
-                    </tr>
+                      </span>
+                    </Link>
                   );
                 })}
-              </tbody>
-            </table>
+              </GlideHighlightList>
+            </div>
           </div>
         )}
 
         {/* Full-viewport drag-drop overlay */}
         {dragOverlay ? (
-          <div className="pointer-events-none fixed inset-4 z-[var(--z-modal)] flex flex-col items-center justify-center rounded-[12px] border-2 border-dashed border-[var(--accent-lamp)] bg-[rgba(16,20,29,0.84)] backdrop-blur-sm">
+          <div className="pointer-events-none fixed inset-4 z-[var(--z-modal)] flex flex-col items-center justify-center rounded-[12px] border-2 border-dashed border-[var(--accent-lamp)] bg-[rgba(0,0,0,0.80)] backdrop-blur-sm">
             <Upload
               size={28}
               strokeWidth={1.75}

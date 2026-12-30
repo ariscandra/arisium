@@ -9,6 +9,25 @@ export function isSafeHttpUrl(value: string): boolean {
   }
 }
 
+export function isSafeSearchTemplateUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed.includes('%s')) return false;
+  try {
+    const parsed = new URL(trimmed.replaceAll('%s', 'test'));
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export const pinShellColorSchema = z
+  .string()
+  .trim()
+  .regex(
+    /^(obsidian|walnut|amber|terracotta|oxblood|sage|moss|teal|cobalt|plum|#[0-9a-fA-F]{6})$/,
+    'Shell color must be a preset key or #RRGGBB hex',
+  );
+
 export const safeHttpUrlSchema = z
   .string()
   .trim()
@@ -54,6 +73,7 @@ export const pinnedSiteSchema = z.object({
   category: z.enum(['dle', 'academic', 'daily', 'other']),
   visualType: z.enum(['cartridge', 'folder']),
   accentColor: z.string().trim().min(1).max(32),
+  shellColor: pinShellColorSchema.nullable().optional().default(null),
   iconUrl: nullableSafeHttpUrlSchema,
   description: z.string().max(500).nullable(),
   sortOrder: z.number().int(),
@@ -145,6 +165,26 @@ export const mochiStateSchema = z.object({
   proactiveNudgesEnabled: z.boolean(),
   showAmbientGreetings: z.boolean(),
   readerPrefs: readerPrefsSchema,
+  searchEngine: z
+    .enum(['duckduckgo', 'google', 'brave', 'ecosia', 'custom'])
+    .optional()
+    .default('duckduckgo'),
+  searchCustomUrl: z
+    .string()
+    .trim()
+    .max(2048)
+    .refine(isSafeSearchTemplateUrl, {
+      message: 'Custom search URL must start with https:// and include %s',
+    })
+    .nullable()
+    .optional()
+    .default(null),
+  searchOpenInNewTab: z.boolean().optional().default(false),
+  mochiProactiveBubbles: z.boolean().optional().default(true),
+  bowlXRatio: z.number().min(0.05).max(0.95).optional().default(0.78),
+  bowlFoodLevel: z.number().int().min(0).max(100).optional().default(100),
+  bowlLastRefillAt: nullableEpochMsSchema.optional().default(null),
+  bowlAutoRefillMins: z.number().int().min(5).max(240).optional().default(45),
 });
 
 export const mochiThreadSchema = z.object({

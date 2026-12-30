@@ -4,13 +4,15 @@ import { useState, type ReactNode } from 'react';
 import { ContextMenu } from '@base-ui/react/context-menu';
 import { Menu } from '@base-ui/react/menu';
 import { Check, ChevronRight, MoreHorizontal, type LucideIcon } from 'lucide-react';
-import { usePauseLenis } from '@/components/shell/WorkspaceOverlayContext';
+import { GlideHighlightList } from '@/components/ui/GlideHighlightList';
 
 export interface ContextMenuItemEntry {
   kind: 'item';
   id: string;
   label: string;
   icon?: LucideIcon;
+  swatchColor?: string;
+  swatchRim?: string;
   shortcut?: string;
   danger?: boolean;
   disabled?: boolean;
@@ -40,18 +42,18 @@ export type ContextMenuEntry =
 const DESK_COLLISION_PADDING = {
   top: 8,
   right: 8,
-  bottom: 60, // 52px DeskLedge + 8px clearance
+  bottom: 56, // 48px DeskLedge + 8px clearance
   left: 8,
 };
 
 const POPUP_CLASS =
-  'context-menu min-w-[208px] max-w-[248px] rounded-[8px] border border-[var(--border-default)] bg-[rgba(36,43,59,0.94)] p-[5px] text-[var(--ink-primary)] shadow-[0_12px_32px_rgba(4,7,13,0.55)] backdrop-blur-[16px] outline-none origin-[var(--transform-origin)] transition-[opacity,transform] duration-[140ms] ease-[var(--ease-out-snappy)] data-[starting-style]:scale-[0.96] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.96] data-[ending-style]:opacity-0';
+  'context-menu min-w-[208px] max-w-[248px] rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] p-[5px] text-[var(--ink-primary)] shadow-[0_12px_32px_rgba(0,0,0,0.72)] backdrop-blur-[16px] outline-none origin-[var(--transform-origin)] transition-[opacity,transform] duration-[140ms] ease-[var(--ease-out-snappy)] data-[starting-style]:scale-[0.96] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.96] data-[ending-style]:opacity-0';
 
 const ITEM_CLASS =
-  'flex h-[30px] w-full cursor-pointer select-none items-center justify-between gap-2.5 rounded-[5px] px-2.5 text-left text-[13px] leading-[1.3] font-medium text-[var(--ink-primary)] outline-none data-[disabled]:cursor-default data-[disabled]:opacity-45 data-[highlighted]:bg-[rgba(239,184,104,0.12)] data-[highlighted]:text-[var(--ink-primary)]';
+  'relative z-[1] flex h-[30px] w-full cursor-pointer select-none items-center justify-between gap-2.5 rounded-[5px] px-2.5 text-left text-[13px] leading-[1.3] font-medium text-[var(--ink-primary)] outline-none data-[disabled]:cursor-default data-[disabled]:opacity-45';
 
 const DANGER_ITEM_CLASS =
-  'flex h-[30px] w-full cursor-pointer select-none items-center justify-between gap-2.5 rounded-[5px] px-2.5 text-left text-[13px] leading-[1.3] font-medium text-[var(--state-danger)] outline-none data-[disabled]:cursor-default data-[disabled]:opacity-45 data-[highlighted]:bg-[var(--state-danger-bg)] data-[highlighted]:text-[var(--state-danger)]';
+  'relative z-[1] flex h-[30px] w-full cursor-pointer select-none items-center justify-between gap-2.5 rounded-[5px] px-2.5 text-left text-[13px] leading-[1.3] font-medium text-[var(--state-danger)] outline-none data-[disabled]:cursor-default data-[disabled]:opacity-45';
 
 const SEPARATOR_CLASS = 'my-1 h-px bg-[var(--border-subtle)]';
 
@@ -60,7 +62,16 @@ function renderItemRow(entry: ContextMenuItemEntry): ReactNode {
   return (
     <>
       <span className="flex min-w-0 items-center gap-2">
-        {Icon ? (
+        {entry.swatchColor ? (
+          <span
+            aria-hidden="true"
+            style={{
+              backgroundColor: entry.swatchColor,
+              borderColor: entry.swatchRim ?? 'rgba(255,255,255,0.22)',
+            }}
+            className="h-3.5 w-3.5 shrink-0 rounded-full border"
+          />
+        ) : Icon ? (
           <Icon
             size={14}
             strokeWidth={1.75}
@@ -120,102 +131,126 @@ function renderSubmenuTriggerRow(entry: ContextMenuSubmenuEntry): ReactNode {
 }
 
 function renderContextEntries(entries: ContextMenuEntry[]): ReactNode {
-  return entries.map((entry) => {
-    if (entry.kind === 'separator') {
-      return <ContextMenu.Separator key={entry.id} className={SEPARATOR_CLASS} />;
-    }
+  return (
+    <GlideHighlightList
+      observeSelectionAttr="data-highlighted"
+      glideRadius="5px"
+    >
+      {entries.map((entry) => {
+        if (entry.kind === 'separator') {
+          return (
+            <ContextMenu.Separator key={entry.id} className={SEPARATOR_CLASS} />
+          );
+        }
 
-    if (entry.kind === 'submenu') {
-      return (
-        <ContextMenu.SubmenuRoot key={entry.id}>
-          <ContextMenu.SubmenuTrigger
+        if (entry.kind === 'submenu') {
+          return (
+            <ContextMenu.SubmenuRoot key={entry.id}>
+              <ContextMenu.SubmenuTrigger
+                data-glide-item
+                disabled={entry.disabled}
+                className={ITEM_CLASS}
+              >
+                {renderSubmenuTriggerRow(entry)}
+              </ContextMenu.SubmenuTrigger>
+              <ContextMenu.Portal>
+                <ContextMenu.Positioner
+                  sideOffset={6}
+                  alignOffset={-5}
+                  collisionPadding={DESK_COLLISION_PADDING}
+                  className="z-[var(--z-popover)] outline-none"
+                >
+                  <ContextMenu.Popup className={POPUP_CLASS}>
+                    {renderContextEntries(entry.items)}
+                  </ContextMenu.Popup>
+                </ContextMenu.Positioner>
+              </ContextMenu.Portal>
+            </ContextMenu.SubmenuRoot>
+          );
+        }
+
+        return (
+          <ContextMenu.Item
+            key={entry.id}
+            data-glide-item
+            data-glide-danger={entry.danger ? 'true' : undefined}
             disabled={entry.disabled}
-            className={ITEM_CLASS}
+            onClick={() => void entry.onSelect()}
+            className={entry.danger ? DANGER_ITEM_CLASS : ITEM_CLASS}
           >
-            {renderSubmenuTriggerRow(entry)}
-          </ContextMenu.SubmenuTrigger>
-          <ContextMenu.Portal>
-            <ContextMenu.Positioner
-              sideOffset={6}
-              alignOffset={-5}
-              collisionPadding={DESK_COLLISION_PADDING}
-              className="z-[var(--z-popover)] outline-none"
-            >
-              <ContextMenu.Popup className={POPUP_CLASS}>
-                {renderContextEntries(entry.items)}
-              </ContextMenu.Popup>
-            </ContextMenu.Positioner>
-          </ContextMenu.Portal>
-        </ContextMenu.SubmenuRoot>
-      );
-    }
-
-    return (
-      <ContextMenu.Item
-        key={entry.id}
-        disabled={entry.disabled}
-        onClick={() => void entry.onSelect()}
-        className={entry.danger ? DANGER_ITEM_CLASS : ITEM_CLASS}
-      >
-        {renderItemRow(entry)}
-      </ContextMenu.Item>
-    );
-  });
+            {renderItemRow(entry)}
+          </ContextMenu.Item>
+        );
+      })}
+    </GlideHighlightList>
+  );
 }
 
 function renderCoarseMenuEntries(entries: ContextMenuEntry[]): ReactNode {
-  return entries.map((entry) => {
-    if (entry.kind === 'separator') {
-      return <Menu.Separator key={entry.id} className={SEPARATOR_CLASS} />;
-    }
+  return (
+    <GlideHighlightList
+      observeSelectionAttr="data-highlighted"
+      glideRadius="5px"
+    >
+      {entries.map((entry) => {
+        if (entry.kind === 'separator') {
+          return <Menu.Separator key={entry.id} className={SEPARATOR_CLASS} />;
+        }
 
-    if (entry.kind === 'submenu') {
-      return (
-        <Menu.SubmenuRoot key={entry.id}>
-          <Menu.SubmenuTrigger disabled={entry.disabled} className={ITEM_CLASS}>
-            {renderSubmenuTriggerRow(entry)}
-          </Menu.SubmenuTrigger>
-          <Menu.Portal>
-            <Menu.Positioner
-              sideOffset={6}
-              alignOffset={-5}
-              collisionPadding={DESK_COLLISION_PADDING}
-              className="z-[var(--z-popover)] outline-none"
-            >
-              <Menu.Popup className={POPUP_CLASS}>
-                {renderCoarseMenuEntries(entry.items)}
-              </Menu.Popup>
-            </Menu.Positioner>
-          </Menu.Portal>
-        </Menu.SubmenuRoot>
-      );
-    }
+        if (entry.kind === 'submenu') {
+          return (
+            <Menu.SubmenuRoot key={entry.id}>
+              <Menu.SubmenuTrigger
+                data-glide-item
+                disabled={entry.disabled}
+                className={ITEM_CLASS}
+              >
+                {renderSubmenuTriggerRow(entry)}
+              </Menu.SubmenuTrigger>
+              <Menu.Portal>
+                <Menu.Positioner
+                  sideOffset={6}
+                  alignOffset={-5}
+                  collisionPadding={DESK_COLLISION_PADDING}
+                  className="z-[var(--z-popover)] outline-none"
+                >
+                  <Menu.Popup className={POPUP_CLASS}>
+                    {renderCoarseMenuEntries(entry.items)}
+                  </Menu.Popup>
+                </Menu.Positioner>
+              </Menu.Portal>
+            </Menu.SubmenuRoot>
+          );
+        }
 
-    return (
-      <Menu.Item
-        key={entry.id}
-        disabled={entry.disabled}
-        onClick={() => void entry.onSelect()}
-        className={entry.danger ? DANGER_ITEM_CLASS : ITEM_CLASS}
-      >
-        {renderItemRow(entry)}
-      </Menu.Item>
-    );
-  });
+        return (
+          <Menu.Item
+            key={entry.id}
+            data-glide-item
+            data-glide-danger={entry.danger ? 'true' : undefined}
+            disabled={entry.disabled}
+            onClick={() => void entry.onSelect()}
+            className={entry.danger ? DANGER_ITEM_CLASS : ITEM_CLASS}
+          >
+            {renderItemRow(entry)}
+          </Menu.Item>
+        );
+      })}
+    </GlideHighlightList>
+  );
 }
 
 function CoarseOverflowMenu({ entries }: { entries: ContextMenuEntry[] }) {
   const [open, setOpen] = useState(false);
-  usePauseLenis(open);
 
   return (
-    <Menu.Root open={open} onOpenChange={setOpen}>
+    <Menu.Root open={open} onOpenChange={setOpen} modal={false}>
       <Menu.Trigger
         aria-label="Open actions menu"
         title="Actions"
         onPointerDown={(event) => event.stopPropagation()}
         onClick={(event) => event.stopPropagation()}
-        className="coarse-only absolute top-2 right-1.5 z-20 h-7 w-7 items-center justify-center rounded-[6px] border border-[var(--border-subtle)] bg-[rgba(16,20,29,0.72)] text-[var(--ink-secondary)] transition-[background-color,transform,color] duration-[120ms] ease-[var(--ease-out-snappy)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
+        className="coarse-only absolute top-2 right-1.5 z-20 h-7 w-7 items-center justify-center rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-glass-bar)] text-[var(--ink-secondary)] transition-[background-color,transform,color] duration-[120ms] ease-[var(--ease-out-snappy)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
       >
         <MoreHorizontal size={15} strokeWidth={1.85} aria-hidden="true" />
       </Menu.Trigger>
@@ -277,7 +312,6 @@ export function AppContextMenu({
   children,
 }: AppContextMenuProps) {
   const [open, setOpen] = useState(false);
-  usePauseLenis(open);
 
   if (disabled || entries.length === 0) {
     return className ? <div className={className}>{children}</div> : <>{children}</>;

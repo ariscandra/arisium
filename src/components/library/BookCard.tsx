@@ -1,6 +1,6 @@
 'use client';
 
-import { ViewTransition } from 'react';
+import { ViewTransition, type CSSProperties } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -136,7 +136,7 @@ export function BookCard({
   });
 
   return (
-    <AppContextMenu isCard entries={menuEntries} className="w-[172px]">
+    <AppContextMenu isCard entries={menuEntries} className="w-full max-w-[224px]">
       <ViewTransition
         name={`book-cover-${doc.id}`}
         share="book-morph"
@@ -144,10 +144,14 @@ export function BookCard({
       >
         <Link
           href={`/library/${doc.id}`}
-          style={{
-            backgroundColor: colors.body,
-          }}
-          className="group relative flex h-[228px] w-[172px] flex-col overflow-hidden rounded-r-[7px] rounded-l-[3px] border border-[rgba(255,255,255,0.09)] shadow-[0_8px_18px_rgba(4,7,13,0.42)] transition-[transform,border-color,box-shadow] duration-[180ms] ease-[var(--ease-settle)] hover:-translate-y-[3px] hover:border-[var(--border-warm)] hover:shadow-[0_14px_26px_rgba(4,7,13,0.52)] active:scale-[0.97] active:duration-[120ms]"
+          data-reveal-card
+          style={
+            {
+              backgroundColor: colors.body,
+              '--reveal-radius': '3px 7px 7px 3px',
+            } as CSSProperties
+          }
+          className="reveal-card group relative flex h-[228px] w-full max-w-[224px] flex-col overflow-hidden rounded-r-[7px] rounded-l-[3px] border border-[rgba(255,255,255,0.09)] shadow-[0_8px_18px_rgba(0,0,0,0.62)] transition-[transform,border-color,box-shadow] duration-[180ms] ease-[var(--ease-settle)] hover:-translate-y-[3px] hover:border-[var(--border-warm)] hover:shadow-[0_14px_26px_rgba(0,0,0,0.72)] active:scale-[0.97] active:duration-[120ms]"
         >
         {/* Left 14px cloth spine + 1px highlight crease */}
         <span
@@ -205,7 +209,7 @@ export function BookCard({
         {/* 2px bottom progress hairline */}
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute right-[3px] bottom-0 left-[14px] h-[2px] bg-[rgba(16,20,29,0.45)]"
+          className="pointer-events-none absolute right-[3px] bottom-0 left-[14px] h-[2px] bg-[rgba(0,0,0,0.55)]"
         >
           <span
             style={{ transform: `scaleX(${pct / 100})` }}

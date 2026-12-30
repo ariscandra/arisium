@@ -16,11 +16,12 @@ import { useChordHotkey, useHotkey } from '@/lib/hooks/use-hotkey';
 import { triggerLastUndoToast } from '@/lib/hooks/use-toast';
 import { workspaceBus } from '@/lib/mochi/events';
 
-function isFocusedStudioRoute(pathname: string): boolean {
-  return (
-    (pathname.startsWith('/library/') && pathname !== '/library') ||
-    (pathname.startsWith('/notes/') && pathname !== '/notes')
-  );
+function isReaderRoute(pathname: string): boolean {
+  return pathname.startsWith('/library/') && pathname !== '/library';
+}
+
+function isNotesStudioRoute(pathname: string): boolean {
+  return pathname.startsWith('/notes/') && pathname !== '/notes';
 }
 
 export function WorkspaceShell({ children }: { children: ReactNode }) {
@@ -36,7 +37,8 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
     setQuickCaptureOpen,
   } = useWorkspaceOverlays();
 
-  const isFocused = isFocusedStudioRoute(pathname);
+  const isNotesStudio = isNotesStudioRoute(pathname);
+  const isReader = isReaderRoute(pathname);
   const prevPathnameRef = useRef<string>(pathname);
 
   useEffect(() => {
@@ -125,9 +127,11 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
       <TopUtilityStrip />
       <main
         className={
-          isFocused
-            ? 'w-full flex-1 pb-[var(--bottom-safe-area)]'
-            : 'mx-auto w-full max-w-[1360px] flex-1 px-4 pt-5 pb-[var(--bottom-safe-area)] lg:px-9'
+          isNotesStudio
+            ? 'w-full flex-1 pb-0'
+            : isReader
+              ? 'w-full flex-1 pb-[var(--bottom-safe-area)]'
+              : 'mx-auto w-full max-w-[1280px] flex-1 px-4 pt-5 pb-[var(--bottom-safe-area)] lg:px-10'
         }
       >
         {children}

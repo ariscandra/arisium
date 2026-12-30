@@ -59,6 +59,43 @@ export class ArisiumDb extends Dexie {
       _outbox: 'id, [entity+entityId], nextRetryAt, createdAt',
       _syncMeta: 'key',
     });
+
+    this.version(2)
+      .stores({
+        pins: 'id, category, sortOrder, updatedAt, deletedAt',
+        documents: 'id, isBookmarked, lastReadAt, updatedAt, *tags',
+        documentChapters: 'id, [documentId+chapterIndex], documentId, updatedAt',
+        notes: 'id, kind, isPinned, updatedAt, *tags',
+        tasks: 'id, [columnId+sortOrder], dueAt, gcalSyncStatus, updatedAt',
+        mochiState: 'id, updatedAt',
+        mochiThreads: 'id, updatedAt',
+        _outbox: 'id, [entity+entityId], nextRetryAt, createdAt',
+        _syncMeta: 'key',
+      })
+      .upgrade(async (tx) => {
+        await tx
+          .table('pins')
+          .toCollection()
+          .modify((pin: Partial<PinnedSite>) => {
+            if (pin.shellColor === undefined) {
+              pin.shellColor = null;
+            }
+          });
+
+        await tx
+          .table('mochiState')
+          .toCollection()
+          .modify((state: Partial<MochiState>) => {
+            if (state.searchEngine === undefined) state.searchEngine = 'duckduckgo';
+            if (state.searchCustomUrl === undefined) state.searchCustomUrl = null;
+            if (state.searchOpenInNewTab === undefined) state.searchOpenInNewTab = false;
+            if (state.mochiProactiveBubbles === undefined) state.mochiProactiveBubbles = true;
+            if (state.bowlXRatio === undefined) state.bowlXRatio = 0.78;
+            if (state.bowlFoodLevel === undefined) state.bowlFoodLevel = 100;
+            if (state.bowlLastRefillAt === undefined) state.bowlLastRefillAt = null;
+            if (state.bowlAutoRefillMins === undefined) state.bowlAutoRefillMins = 45;
+          });
+      });
   }
 }
 

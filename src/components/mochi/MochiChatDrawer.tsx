@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
@@ -21,6 +22,7 @@ import {
   Quote,
   RotateCcw,
   Square,
+  SquarePen,
   X,
 } from 'lucide-react';
 import { copyTextToClipboard } from '@/components/desk/pin-utils';
@@ -31,6 +33,7 @@ import {
   TidyNoteToolCard,
   type ActiveNoteMeta,
 } from '@/components/mochi/ToolCards';
+import { AppTooltip, TooltipGroup } from '@/components/ui/Tooltip';
 import { db } from '@/lib/db/dexie';
 import { mutateLocal } from '@/lib/db/mutations';
 import { formatShortcut, useHotkey, useIsMac } from '@/lib/hooks/use-hotkey';
@@ -45,19 +48,21 @@ import { MOCHI_UI_COPY } from '@/lib/mochi/app-manifest';
 import { buildBrainstormPrompt } from '@/lib/mochi/brainstorm';
 import {
   MOCHI_QUOTE_STORAGE_KEY,
-  getMochiSnapshot,
   workspaceBus,
+  type MochiChatRect,
 } from '@/lib/mochi/events';
+import { renderPalFrameToDataUrl } from '@/lib/mochi/pal-baker';
+import { MOCHI_HEAD_16, PERSIAN_PALETTE } from '@/lib/mochi/persian-pal-data';
 import {
   petReactionInput,
   type MochiUIMessage,
 } from '@/lib/mochi/tools';
 import type { MochiThread } from '@/lib/types';
 
-const DRAWER_WIDTH = 384;
-const VIEWPORT_MARGIN = 16;
 const MAX_STORED_THREAD_MESSAGES = 80;
 const MAX_SENT_HISTORY_MESSAGES = 20;
+const LEDGE_HEIGHT_PX = 48;
+const CHAT_BOTTOM_CLEARANCE_PX = 84; // 48px ledge + 84px = 132px total clearance above bottom
 
 interface AttachedQuote {
   quote: string;
@@ -99,6 +104,33 @@ const mochiChatTransport = new DefaultChatTransport<MochiUIMessage>({
   },
 });
 
+const emptySubscribe = () => () => {};
+
+function getMochiHeadUrl(): string {
+  return renderPalFrameToDataUrl(MOCHI_HEAD_16, PERSIAN_PALETTE, 2);
+}
+
+function getServerMochiHeadUrl(): null {
+  return null;
+}
+
+function subscribeOnline(cb: () => void) {
+  window.addEventListener('online', cb);
+  window.addEventListener('offline', cb);
+  return () => {
+    window.removeEventListener('online', cb);
+    window.removeEventListener('offline', cb);
+  };
+}
+
+function getOnlineSnapshot() {
+  return typeof navigator === 'undefined' ? true : navigator.onLine;
+}
+
+function getServerOnlineSnapshot() {
+  return true;
+}
+
 interface StoredQuotePayload {
   quote?: unknown;
   title?: unknown;
@@ -123,10 +155,47 @@ function readStoredQuote(): AttachedQuote | null {
   return null;
 }
 
-function computeClampedDrawerLeft(mochiX: number, viewportWidth: number): number {
-  const maxLeft = Math.max(VIEWPORT_MARGIN, viewportWidth - (DRAWER_WIDTH + VIEWPORT_MARGIN));
-  const centered = Math.round(mochiX + 48 - DRAWER_WIDTH / 2);
-  return Math.max(VIEWPORT_MARGIN, Math.min(maxLeft, centered));
+function computeChatRect(open: boolean, el: HTMLElement | null): MochiChatRect {
+  const vw = typeof window === 'undefined' ? 1280 : window.innerWidth;
+  const vh = typeof window === 'undefined' ? 800 : window.innerHeight;
+  if (!open) {
+    return {
+      open: false,
+      left: 0,
+      top: 0,
+      width: 0,
+      height: 0,
+      viewportWidth: vw,
+    };
+  }
+  if (el) {
+    const r = el.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) {
+      return {
+        open: true,
+        left: Math.round(r.left),
+        top: Math.round(r.top),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+        viewportWidth: vw,
+      };
+    }
+  }
+  const width = Math.min(384, Math.max(240, vw - 32));
+  const left =
+    vw < 640
+      ? Math.max(16, Math.round((vw - width) / 2))
+      : Math.max(16, vw - 20 - width);
+  const height = Math.min(520, Math.max(240, vh - LEDGE_HEIGHT_PX - 148));
+  const top = Math.max(16, vh - (LEDGE_HEIGHT_PX + CHAT_BOTTOM_CLEARANCE_PX) - height);
+  return {
+    open: true,
+    left,
+    top,
+    width,
+    height,
+    viewportWidth: vw,
+  };
 }
 
 function isSafeExternalLink(href: string): boolean {
@@ -240,7 +309,7 @@ function MochiMarkdownText({ text }: { text: string }) {
           <pre
             key={`code-${blockKey++}`}
             data-lenis-prevent
-            className="my-2 overflow-x-auto rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-2.5 font-mono text-[12px] leading-[1.55] text-[var(--ink-primary)] [tab-size:2]"
+            className="my-2 overflow-x-auto rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-2.5 font-mono text-[12px] leading-[1.55] text-[var(--ink-primary)] [tab-size:2]"
           >
             {lang ? (
               <div className="mb-1 text-[10.5px] text-[var(--ink-muted)]">
@@ -447,15 +516,22 @@ export function MochiChatDrawer() {
   const isMac = useIsMac();
   const { toast } = useToast();
 
+  const mochiHeadUrl = useSyncExternalStore(
+    emptySubscribe,
+    getMochiHeadUrl,
+    getServerMochiHeadUrl,
+  );
+  const isOnline = useSyncExternalStore(
+    subscribeOnline,
+    getOnlineSnapshot,
+    getServerOnlineSnapshot,
+  );
+
   const [isOpen, setIsOpen] = useState(false);
-  const [drawerLeft, setDrawerLeft] = useState(16);
   const [inputValue, setInputValue] = useState('');
   const [pausePageContext, setPausePageContext] = useState(false);
   const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
   const [attachedQuote, setAttachedQuote] = useState<AttachedQuote | null>(null);
-  const [isOnline, setIsOnline] = useState(
-    () => (typeof navigator === 'undefined' ? true : navigator.onLine),
-  );
   const [threadId, setThreadId] = useState<string>(() => crypto.randomUUID());
 
   const openRef = useRef(isOpen);
@@ -463,7 +539,7 @@ export function MochiChatDrawer() {
   const pauseContextRef = useRef(pausePageContext);
   const attachedQuoteRef = useRef<AttachedQuote | null>(attachedQuote);
   const threadIdRef = useRef(threadId);
-  const mochiXRef = useRef<number>(getMochiSnapshot().x);
+  const drawerRef = useRef<HTMLElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const logEndRef = useRef<HTMLDivElement>(null);
@@ -545,8 +621,7 @@ export function MochiChatDrawer() {
           : '';
         pillLabel = `Reading: ${ctx.activeItem.title}${chapIdx}`;
       } else if (ctx.pageKind === 'board') {
-        pillLabel =
-          dueCount > 0 ? `Board · ${dueCount} due` : 'Board';
+        pillLabel = dueCount > 0 ? `Board · ${dueCount} due` : 'Board';
       } else if (ctx.pageKind === 'library') {
         pillLabel = 'Library';
       } else if (ctx.pageKind === 'notes') {
@@ -714,20 +789,32 @@ export function MochiChatDrawer() {
     persistMessages(messages);
   }, [messages, persistMessages, status]);
 
-  // Online/offline listeners
+  // Broadcast drawer open state & live geometry rect for spatial yielding + toast clearance
   useEffect(() => {
-    const syncOnline = () => setIsOnline(navigator.onLine);
-    window.addEventListener('online', syncOnline);
-    window.addEventListener('offline', syncOnline);
-    return () => {
-      window.removeEventListener('online', syncOnline);
-      window.removeEventListener('offline', syncOnline);
+    const emitRect = () => {
+      const rect = computeChatRect(isOpen, drawerRef.current);
+      workspaceBus.emit('mochi:chat-rect', rect);
     };
-  }, []);
 
-  // Broadcast drawer open state & AI streaming state to Mochi pet engine
-  useEffect(() => {
     workspaceBus.emit('mochi:chat-state', { open: isOpen });
+    emitRect();
+
+    if (!isOpen) return;
+
+    const rafId = window.requestAnimationFrame(emitRect);
+    window.addEventListener('resize', emitRect, { passive: true });
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && drawerRef.current) {
+      observer = new ResizeObserver(emitRect);
+      observer.observe(drawerRef.current);
+    }
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', emitRect);
+      observer?.disconnect();
+    };
   }, [isOpen]);
 
   const isBusy = status === 'submitted' || status === 'streaming';
@@ -737,11 +824,6 @@ export function MochiChatDrawer() {
       workspaceBus.emit('ai:streaming', { active: false });
     };
   }, [isBusy]);
-
-  const syncDrawerPosition = useCallback(() => {
-    if (typeof window === 'undefined') return;
-    setDrawerLeft(computeClampedDrawerLeft(mochiXRef.current, window.innerWidth));
-  }, []);
 
   const openDrawer = useCallback(() => {
     const pendingStored = readStoredQuote();
@@ -755,13 +837,12 @@ export function MochiChatDrawer() {
       ) {
         previousFocusRef.current = document.activeElement;
       }
-      syncDrawerPosition();
       setIsOpen(true);
     }
     window.setTimeout(() => {
       composerRef.current?.focus();
     }, 0);
-  }, [syncDrawerPosition]);
+  }, []);
 
   const closeDrawer = useCallback(() => {
     setContextPopoverOpen(false);
@@ -796,18 +877,8 @@ export function MochiChatDrawer() {
     [clearError, isBusy, isOnline, sendMessage],
   );
 
-  // Subscribe to Mochi position, toggle-chat, and window quote events
+  // Subscribe to toggle-chat and window quote events
   useEffect(() => {
-    const unsubPos = workspaceBus.on('mochi:position', (payload) => {
-      const prevX = mochiXRef.current;
-      mochiXRef.current = payload.x;
-      if (openRef.current && Math.abs(payload.x - prevX) >= 8) {
-        setDrawerLeft(
-          computeClampedDrawerLeft(payload.x, window.innerWidth),
-        );
-      }
-    });
-
     const unsubToggle = workspaceBus.on('mochi:toggle-chat', (payload) => {
       const nextOpen =
         typeof payload.open === 'boolean' ? payload.open : !openRef.current;
@@ -821,7 +892,9 @@ export function MochiChatDrawer() {
         if (payload.prompt && payload.prompt.trim()) {
           const cleanPrompt = payload.prompt.trim();
           const autoDispatch =
-            (payload.source === 'nudge' || payload.source === 'context-menu') &&
+            (payload.source === 'nudge' ||
+              payload.source === 'context-menu' ||
+              payload.source === 'bubble') &&
             navigator.onLine;
           if (autoDispatch) {
             window.setTimeout(() => {
@@ -861,21 +934,12 @@ export function MochiChatDrawer() {
       }
     };
 
-    const onResize = () => {
-      if (openRef.current) {
-        syncDrawerPosition();
-      }
-    };
-
     window.addEventListener('mochi:quote', onQuoteEvent);
-    window.addEventListener('resize', onResize, { passive: true });
     return () => {
-      unsubPos();
       unsubToggle();
       window.removeEventListener('mochi:quote', onQuoteEvent);
-      window.removeEventListener('resize', onResize);
     };
-  }, [closeDrawer, openDrawer, sendMessage, syncDrawerPosition]);
+  }, [closeDrawer, openDrawer, sendMessage]);
 
   // Global Cmd/Ctrl+J toggle
   useHotkey(
@@ -1005,6 +1069,7 @@ export function MochiChatDrawer() {
     <AnimatePresence>
       {isOpen ? (
         <m.aside
+          ref={drawerRef}
           key="mochi-chat-drawer"
           role="dialog"
           aria-label={MOCHI_UI_COPY.dialogLabel}
@@ -1012,395 +1077,415 @@ export function MochiChatDrawer() {
           initial={{ opacity: 0, scale: 0.96, y: 8 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.96, y: 8 }}
-          transition={{ duration: 0.22, ease: [0.32, 0.72, 0, 1] }}
+          transition={{ duration: 0.2, ease: [0.32, 0.72, 0, 1] }}
           style={{
-            left: `${drawerLeft}px`,
-            bottom: '64px',
+            bottom: 'calc(var(--ledge-height) + 84px)',
             width: 'min(384px, calc(100vw - 32px))',
-            maxHeight: 'min(540px, calc(100vh - 140px))',
-            transformOrigin: 'bottom center',
-            backgroundColor: 'rgba(29, 35, 48, 0.94)',
-            backdropFilter: 'blur(20px)',
+            maxHeight: 'min(520px, calc(100dvh - var(--ledge-height) - 148px))',
+            transformOrigin: 'bottom right',
           }}
-          className="chat-drawer fixed z-[var(--z-chat-drawer)] flex flex-col overflow-hidden rounded-[12px] border border-[var(--border-default)] shadow-[0_18px_44px_rgba(4,7,13,0.55)]"
+          className="chat-drawer pixel-chat-frame fixed right-4 left-4 mx-auto z-[var(--z-chat-drawer)] flex flex-col overflow-hidden sm:right-5 sm:left-auto sm:mx-0"
         >
-      {/* 44px Header */}
-      <header className="relative flex h-[44px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <Image
-            src="/brand/logo-mark.webp"
-            alt=""
-            width={24}
-            height={24}
-            unoptimized
-            className="pixel-art h-6 w-6 shrink-0 object-contain"
-          />
-          <span className="text-[14.5px] font-semibold tracking-[-0.008em] text-[var(--ink-primary)]">
-            {MOCHI_UI_COPY.assistantName}
-          </span>
+          {/* Compact 40px Header (R13, R17) */}
+          <header className="relative flex h-[40px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-glass)] px-2.5">
+            <div className="flex min-w-0 items-center gap-2">
+              {mochiHeadUrl ? (
+                <Image
+                  src={mochiHeadUrl}
+                  alt=""
+                  width={16}
+                  height={16}
+                  unoptimized
+                  aria-hidden="true"
+                  className="pixel-art block h-[16px] w-[16px] shrink-0 select-none"
+                />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="block h-[16px] w-[16px] shrink-0"
+                />
+              )}
+              <span className="font-pixel text-[12px] leading-none tracking-[0.04em] text-[var(--ink-primary)]">
+                {MOCHI_UI_COPY.assistantName}
+              </span>
 
-          <div className="relative min-w-0" ref={contextPopoverRef}>
-            <button
-              type="button"
-              onClick={() => setContextPopoverOpen((prev) => !prev)}
-              aria-expanded={contextPopoverOpen}
-              title={pillText}
-              className={`inline-flex h-6 max-w-[168px] items-center gap-1.5 rounded-[5px] border px-2 text-[11.5px] font-medium transition-colors duration-[120ms] ${
-                pausePageContext
-                  ? 'border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--ink-muted)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)]'
-              }`}
-            >
-              <span
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                  pausePageContext
-                    ? 'bg-[var(--ink-muted)]'
-                    : 'bg-[var(--accent-lamp)]'
-                }`}
-                aria-hidden="true"
-              />
-              <span className="truncate">{pillText}</span>
-            </button>
-
-            {contextPopoverOpen ? (
-              <div
-                role="region"
-                aria-label="Page context details"
-                className="popover absolute top-[30px] left-0 z-[var(--z-popover)] w-[228px] rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-elevated)] p-3 shadow-[0_12px_32px_rgba(4,7,13,0.58)]"
-              >
-                <p className="tnum font-mono text-[11px] text-[var(--ink-muted)]">
-                  {pausePageContext
-                    ? '0 chars · Page context paused'
-                    : `${charCountLabel} chars · ${MOCHI_UI_COPY.readOnlyContextMeta}`}
-                </p>
-                <label className="mt-2.5 flex cursor-pointer items-center justify-between gap-2 text-[12.5px] text-[var(--ink-primary)]">
-                  <span>{MOCHI_UI_COPY.pauseContextLabel}</span>
-                  <input
-                    type="checkbox"
-                    checked={pausePageContext}
-                    onChange={(e) => setPausePageContext(e.target.checked)}
-                    className="h-3.5 w-3.5 rounded border-[var(--border-default)] accent-[var(--accent-lamp)]"
-                  />
-                </label>
-              </div>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            onClick={startNewThread}
-            title={`New thread (${formatShortcut('Mod+Shift+J', isMac)})`}
-            className="inline-flex h-7 items-center rounded-[5px] px-2 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors duration-[120ms] hover:bg-[var(--bg-elevated)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
-          >
-            {MOCHI_UI_COPY.newThreadLabel}
-          </button>
-          <button
-            type="button"
-            onClick={closeDrawer}
-            aria-label={MOCHI_UI_COPY.closeLabel}
-            title="Close (Esc)"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-[5px] text-[var(--ink-secondary)] transition-colors duration-[120ms] hover:bg-[var(--bg-elevated)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
-          >
-            <X size={15} strokeWidth={1.75} aria-hidden="true" />
-          </button>
-        </div>
-      </header>
-
-      {/* Message Log */}
-      <div
-        role="log"
-        aria-live="polite"
-        aria-relevant="additions text"
-        data-lenis-prevent
-        className="min-h-[160px] flex-1 space-y-3 overflow-y-auto px-3.5 py-3"
-      >
-        {messages.length === 0 ? (
-          <div className="space-y-1.5">
-            <div className="text-[11.5px] font-medium text-[var(--ink-muted)]">
-              {MOCHI_UI_COPY.assistantName} · Just now
-            </div>
-            <p className="text-[14.5px] leading-[1.48] text-[var(--ink-primary)]">
-              {MOCHI_UI_COPY.emptyGreeting}
-            </p>
-          </div>
-        ) : (
-          messages.map((message) => {
-            const isUser = message.role === 'user';
-            return (
-              <div
-                key={message.id}
-                className={isUser ? 'flex justify-end' : 'space-y-1'}
-              >
-                {isUser ? (
-                  <div className="max-w-[85%] rounded-[10px] border border-[var(--border-subtle)] bg-[var(--accent-collar)] px-3 py-2 text-[14px] leading-[1.46] text-[var(--ink-primary)]">
-                    {message.parts.map((part, idx) =>
-                      part.type === 'text' ? (
-                        <p key={idx} className="whitespace-pre-wrap">
-                          {part.text}
-                        </p>
-                      ) : null,
-                    )}
-                  </div>
-                ) : (
-                  <div className="space-y-1 text-[var(--ink-primary)]">
-                    {message.parts.map((part, idx) => {
-                      if (part.type === 'text') {
-                        if (!part.text.trim()) return null;
-                        return (
-                          <MochiMarkdownText
-                            key={`${message.id}-text-${idx}`}
-                            text={part.text}
-                          />
-                        );
-                      }
-
-                      if (part.type === 'tool-petReaction') {
-                        // Handled silently in onToolCall; keep transcript quiet
-                        return null;
-                      }
-
-                      if (part.type === 'tool-tidyNote') {
-                        return (
-                          <TidyNoteToolCard
-                            key={part.toolCallId}
-                            state={part.state}
-                            input={part.input}
-                            output={
-                              part.state === 'output-available'
-                                ? part.output
-                                : undefined
-                            }
-                            onResult={(output) => {
-                              void addToolOutput({
-                                tool: 'tidyNote',
-                                toolCallId: part.toolCallId,
-                                output,
-                              });
-                            }}
-                          />
-                        );
-                      }
-
-                      if (part.type === 'tool-offerCalendarTask') {
-                        return (
-                          <OfferCalendarTaskCard
-                            key={part.toolCallId}
-                            toolCallId={part.toolCallId}
-                            state={part.state}
-                            input={part.input}
-                            output={
-                              part.state === 'output-available'
-                                ? part.output
-                                : undefined
-                            }
-                            onResult={(output) => {
-                              void addToolOutput({
-                                tool: 'offerCalendarTask',
-                                toolCallId: part.toolCallId,
-                                output,
-                              });
-                            }}
-                          />
-                        );
-                      }
-
-                      if (part.type === 'tool-craftBrainstormPrompt') {
-                        return (
-                          <BrainstormPromptToolCard
-                            key={part.toolCallId}
-                            state={part.state}
-                            input={part.input}
-                            output={
-                              part.state === 'output-available'
-                                ? part.output
-                                : undefined
-                            }
-                            activeNoteMeta={activeNoteMeta}
-                            onResult={(output) => {
-                              void addToolOutput({
-                                tool: 'craftBrainstormPrompt',
-                                toolCallId: part.toolCallId,
-                                output,
-                              });
-                            }}
-                          />
-                        );
-                      }
-
-                      if (part.type === 'tool-deskHelper') {
-                        return (
-                          <DeskHelperChip
-                            key={part.toolCallId}
-                            state={part.state}
-                            input={part.input}
-                            output={
-                              part.state === 'output-available'
-                                ? part.output
-                                : undefined
-                            }
-                            onResult={(output) => {
-                              void addToolOutput({
-                                tool: 'deskHelper',
-                                toolCallId: part.toolCallId,
-                                output,
-                              });
-                            }}
-                          />
-                        );
-                      }
-
-                      return null;
-                    })}
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
-
-        {isBusy ? (
-          <div className="flex items-center justify-between gap-2 pt-1 text-[12px] text-[var(--ink-muted)]">
-            <div className="inline-flex items-center gap-1.5">
-              <span
-                className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-lamp)]"
-                aria-hidden="true"
-              />
-              <span>Mochi is writing</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => stop()}
-              className="inline-flex h-6 items-center gap-1 rounded-[5px] border border-[var(--border-subtle)] px-2 text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors duration-[120ms] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)]"
-            >
-              <Square size={10} strokeWidth={2} aria-hidden="true" />
-              <span>Stop</span>
-            </button>
-          </div>
-        ) : null}
-
-        {!isOnline ? (
-          <div className="rounded-[8px] border border-[var(--border-warm)] bg-[var(--state-warn-bg)] p-2.5 text-[12.5px] leading-[1.45] text-[var(--ink-primary)]">
-            <p>{MOCHI_UI_COPY.offlineNotice}</p>
-            {headerContext?.fullActiveNote ? (
-              <button
-                type="button"
-                onClick={() => void handleOfflineBrainstormCopy()}
-                className="mt-2 inline-flex h-7 items-center gap-1.5 rounded-[6px] bg-[var(--accent-lamp)] px-2.5 text-[12px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-[120ms] hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
-              >
-                <Copy size={12} strokeWidth={2} aria-hidden="true" />
-                <span>Copy brainstorm prompt</span>
-              </button>
-            ) : null}
-          </div>
-        ) : error ? (
-          <div className="rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-inset)] p-2.5 text-[12.5px] leading-[1.45] text-[var(--ink-secondary)]">
-            <p>{MOCHI_UI_COPY.errorNotice}</p>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  clearError();
-                  void regenerate();
-                }}
-                className="inline-flex h-7 items-center gap-1.5 rounded-[6px] bg-[var(--accent-lamp)] px-2.5 text-[12px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-[120ms] hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
-              >
-                <RotateCcw size={12} strokeWidth={2} aria-hidden="true" />
-                <span>{MOCHI_UI_COPY.retryLabel}</span>
-              </button>
-              {headerContext?.fullActiveNote ? (
+              <div className="relative min-w-0" ref={contextPopoverRef}>
                 <button
                   type="button"
-                  onClick={() => void handleOfflineBrainstormCopy()}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-medium text-[var(--ink-primary)] transition-colors duration-[120ms] hover:border-[var(--border-warm)] active:scale-[0.97]"
+                  onClick={() => setContextPopoverOpen((prev) => !prev)}
+                  aria-expanded={contextPopoverOpen}
+                  title={pillText}
+                  className={`inline-flex h-6 max-w-[156px] items-center gap-1.5 rounded-[4px] border px-2 text-[11.5px] font-medium transition-colors duration-[120ms] ${
+                    pausePageContext
+                      ? 'border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--ink-muted)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--ink-secondary)] hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)]'
+                  }`}
                 >
-                  <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
-                  <span>Copy brainstorm prompt</span>
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      pausePageContext
+                        ? 'bg-[var(--ink-muted)]'
+                        : 'bg-[var(--accent-lamp)]'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{pillText}</span>
                 </button>
-              ) : null}
+
+                {contextPopoverOpen ? (
+                  <div
+                    role="region"
+                    aria-label="Page context details"
+                    className="popover absolute top-[30px] left-0 z-[var(--z-popover)] w-[228px] rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-elevated)] p-3 shadow-[0_12px_32px_rgba(0,0,0,0.72)]"
+                  >
+                    <p className="tnum font-mono text-[11px] text-[var(--ink-muted)]">
+                      {pausePageContext
+                        ? '0 chars · Page context paused'
+                        : `${charCountLabel} chars · ${MOCHI_UI_COPY.readOnlyContextMeta}`}
+                    </p>
+                    <label className="mt-2.5 flex cursor-pointer items-center justify-between gap-2 text-[12.5px] text-[var(--ink-primary)]">
+                      <span>{MOCHI_UI_COPY.pauseContextLabel}</span>
+                      <input
+                        type="checkbox"
+                        checked={pausePageContext}
+                        onChange={(e) => setPausePageContext(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-[var(--border-default)] accent-[var(--accent-lamp)]"
+                      />
+                    </label>
+                  </div>
+                ) : null}
+              </div>
             </div>
-          </div>
-        ) : null}
 
-        <div ref={logEndRef} />
-      </div>
+            <TooltipGroup delay={300} closeDelay={80}>
+              <div className="flex shrink-0 items-center gap-1">
+                <AppTooltip
+                  content="New thread"
+                  shortcut={formatShortcut('Mod+Shift+J', isMac)}
+                  side="bottom"
+                >
+                  <button
+                    type="button"
+                    onClick={startNewThread}
+                    aria-label="New thread"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-[5px] text-[var(--ink-secondary)] transition-colors duration-[120ms] hover:bg-[var(--bg-elevated)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
+                  >
+                    <SquarePen size={15} strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                </AppTooltip>
+                <AppTooltip content="Close" shortcut="Esc" side="bottom">
+                  <button
+                    type="button"
+                    onClick={closeDrawer}
+                    aria-label={MOCHI_UI_COPY.closeLabel}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-[5px] text-[var(--ink-secondary)] transition-colors duration-[120ms] hover:bg-[var(--bg-elevated)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
+                  >
+                    <X size={15} strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                </AppTooltip>
+              </div>
+            </TooltipGroup>
+          </header>
 
-      {/* Contextual Quick Chips (shown when thread is empty and online) */}
-      {messages.length === 0 && isOnline ? (
-        <div className="flex flex-wrap gap-1.5 border-t border-[var(--border-subtle)] px-3 pt-2.5">
-          {quickChips.map((chip) => (
-            <button
-              key={chip.label}
-              type="button"
-              onClick={() => handleSendText(chip.prompt)}
-              className="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-2.5 py-1 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors duration-[120ms] hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
-            >
-              {chip.label}
-            </button>
-          ))}
-        </div>
-      ) : null}
-
-      {/* Attached Quote Chip */}
-      {attachedQuote ? (
-        <div className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-[6px] border border-[var(--border-warm)] bg-[var(--accent-lamp-soft)] px-2.5 py-1.5 text-[12px] text-[var(--ink-primary)]">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <Quote
-              size={12}
-              strokeWidth={1.75}
-              className="shrink-0 text-[var(--accent-lamp)]"
-              aria-hidden="true"
-            />
-            <span className="tnum truncate">
-              Quote attached · {attachedQuote.quote.length.toLocaleString('en-US')} chars
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setAttachedQuote(null)}
-            aria-label="Remove attached quote"
-            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+          {/* Message Log */}
+          <div
+            role="log"
+            aria-live="polite"
+            aria-relevant="additions text"
+            data-lenis-prevent
+            className="min-h-[160px] flex-1 space-y-3 overflow-y-auto px-3.5 py-3"
           >
-            <X size={12} strokeWidth={1.75} aria-hidden="true" />
-          </button>
-        </div>
-      ) : null}
+            {messages.length === 0 ? (
+              <div className="space-y-1.5">
+                <div className="text-[11.5px] font-medium text-[var(--ink-muted)]">
+                  {MOCHI_UI_COPY.assistantName} · Just now
+                </div>
+                <p className="text-[14.5px] leading-[1.48] text-[var(--ink-primary)]">
+                  {MOCHI_UI_COPY.emptyGreeting}
+                </p>
+              </div>
+            ) : (
+              messages.map((message) => {
+                const isUser = message.role === 'user';
+                return (
+                  <div
+                    key={message.id}
+                    className={isUser ? 'flex justify-end' : 'space-y-1'}
+                  >
+                    {isUser ? (
+                      <div className="max-w-[85%] rounded-[4px] border border-[var(--border-subtle)] bg-[var(--accent-collar)] px-3 py-2 text-[14px] leading-[1.46] text-[var(--ink-primary)]">
+                        {message.parts.map((part, idx) =>
+                          part.type === 'text' ? (
+                            <p key={idx} className="whitespace-pre-wrap">
+                              {part.text}
+                            </p>
+                          ) : null,
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-1 text-[var(--ink-primary)]">
+                        {message.parts.map((part, idx) => {
+                          if (part.type === 'text') {
+                            if (!part.text.trim()) return null;
+                            return (
+                              <MochiMarkdownText
+                                key={`${message.id}-text-${idx}`}
+                                text={part.text}
+                              />
+                            );
+                          }
 
-      {/* Composer */}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          handleSendText(inputValue);
-        }}
-        className="flex min-h-[44px] shrink-0 items-end gap-2 border-t border-[var(--border-subtle)] p-2.5"
-      >
-        <textarea
-          ref={composerRef}
-          rows={1}
-          data-lenis-prevent
-          disabled={!isOnline}
-          value={inputValue}
-          onChange={(e) => setInputValue(e.target.value)}
-          onKeyDown={handleComposerKeyDown}
-          placeholder={
-            isOnline
-              ? MOCHI_UI_COPY.composerPlaceholder
-              : 'Offline · local desk ready'
-          }
-          aria-label="Message Mochi"
-          className="max-h-[112px] min-h-[36px] flex-1 resize-none rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-inset)] px-3 py-2 text-[14px] leading-[1.4] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--border-focus)] focus:outline-none disabled:opacity-55"
-        />
-        <button
-          type="submit"
-          disabled={!isOnline || isBusy || !inputValue.trim()}
-          aria-label="Send message"
-          title="Send (Enter)"
-          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[var(--accent-lamp)] text-[var(--ink-on-lamp)] transition-[background-color,transform] duration-[120ms] hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97] disabled:cursor-default disabled:opacity-40"
-        >
-          <ArrowUp size={16} strokeWidth={2.2} aria-hidden="true" />
-        </button>
-      </form>
+                          if (part.type === 'tool-petReaction') {
+                            // Handled silently in onToolCall; keep transcript quiet
+                            return null;
+                          }
+
+                          if (part.type === 'tool-tidyNote') {
+                            return (
+                              <TidyNoteToolCard
+                                key={part.toolCallId}
+                                state={part.state}
+                                input={part.input}
+                                output={
+                                  part.state === 'output-available'
+                                    ? part.output
+                                    : undefined
+                                }
+                                onResult={(output) => {
+                                  void addToolOutput({
+                                    tool: 'tidyNote',
+                                    toolCallId: part.toolCallId,
+                                    output,
+                                  });
+                                }}
+                              />
+                            );
+                          }
+
+                          if (part.type === 'tool-offerCalendarTask') {
+                            return (
+                              <OfferCalendarTaskCard
+                                key={part.toolCallId}
+                                toolCallId={part.toolCallId}
+                                state={part.state}
+                                input={part.input}
+                                output={
+                                  part.state === 'output-available'
+                                    ? part.output
+                                    : undefined
+                                }
+                                onResult={(output) => {
+                                  void addToolOutput({
+                                    tool: 'offerCalendarTask',
+                                    toolCallId: part.toolCallId,
+                                    output,
+                                  });
+                                }}
+                              />
+                            );
+                          }
+
+                          if (part.type === 'tool-craftBrainstormPrompt') {
+                            return (
+                              <BrainstormPromptToolCard
+                                key={part.toolCallId}
+                                state={part.state}
+                                input={part.input}
+                                output={
+                                  part.state === 'output-available'
+                                    ? part.output
+                                    : undefined
+                                }
+                                activeNoteMeta={activeNoteMeta}
+                                onResult={(output) => {
+                                  void addToolOutput({
+                                    tool: 'craftBrainstormPrompt',
+                                    toolCallId: part.toolCallId,
+                                    output,
+                                  });
+                                }}
+                              />
+                            );
+                          }
+
+                          if (part.type === 'tool-deskHelper') {
+                            return (
+                              <DeskHelperChip
+                                key={part.toolCallId}
+                                state={part.state}
+                                input={part.input}
+                                output={
+                                  part.state === 'output-available'
+                                    ? part.output
+                                    : undefined
+                                }
+                                onResult={(output) => {
+                                  void addToolOutput({
+                                    tool: 'deskHelper',
+                                    toolCallId: part.toolCallId,
+                                    output,
+                                  });
+                                }}
+                              />
+                            );
+                          }
+
+                          return null;
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+
+            {isBusy ? (
+              <div className="inline-flex items-center gap-1.5 pt-1 text-[12px] text-[var(--ink-muted)]">
+                <span
+                  className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-lamp)]"
+                  aria-hidden="true"
+                />
+                <span>Mochi is writing</span>
+              </div>
+            ) : null}
+
+            {!isOnline ? (
+              <div className="rounded-[6px] border border-[var(--border-warm)] bg-[var(--state-warn-bg)] p-2.5 text-[12.5px] leading-[1.45] text-[var(--ink-primary)]">
+                <p>{MOCHI_UI_COPY.offlineNotice}</p>
+                {headerContext?.fullActiveNote ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleOfflineBrainstormCopy()}
+                    className="mt-2 inline-flex h-7 items-center gap-1.5 rounded-[5px] bg-[var(--accent-lamp)] px-2.5 text-[12px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-[120ms] hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
+                  >
+                    <Copy size={12} strokeWidth={2} aria-hidden="true" />
+                    <span>Copy brainstorm prompt</span>
+                  </button>
+                ) : null}
+              </div>
+            ) : error ? (
+              <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-inset)] p-2.5 text-[12.5px] leading-[1.45] text-[var(--ink-secondary)]">
+                <p>{MOCHI_UI_COPY.errorNotice}</p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearError();
+                      void regenerate();
+                    }}
+                    className="inline-flex h-7 items-center gap-1.5 rounded-[5px] bg-[var(--accent-lamp)] px-2.5 text-[12px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-[120ms] hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
+                  >
+                    <RotateCcw size={12} strokeWidth={2} aria-hidden="true" />
+                    <span>{MOCHI_UI_COPY.retryLabel}</span>
+                  </button>
+                  {headerContext?.fullActiveNote ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleOfflineBrainstormCopy()}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-[5px] border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 text-[12px] font-medium text-[var(--ink-primary)] transition-colors duration-[120ms] hover:border-[var(--border-warm)] active:scale-[0.97]"
+                    >
+                      <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Copy brainstorm prompt</span>
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
+            <div ref={logEndRef} />
+          </div>
+
+          {/* Contextual Quick Chips (shown when thread is empty and online) */}
+          {messages.length === 0 && isOnline ? (
+            <div className="flex flex-wrap gap-1.5 border-t border-[var(--border-subtle)] px-3 pt-2.5">
+              {quickChips.map((chip) => (
+                <button
+                  key={chip.label}
+                  type="button"
+                  onClick={() => handleSendText(chip.prompt)}
+                  className="rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-2.5 py-1 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors duration-[120ms] hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
+
+          {/* Attached Quote Chip */}
+          {attachedQuote ? (
+            <div className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-[5px] border border-[var(--border-warm)] bg-[var(--accent-lamp-soft)] px-2.5 py-1.5 text-[12px] text-[var(--ink-primary)]">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Quote
+                  size={12}
+                  strokeWidth={1.75}
+                  className="shrink-0 text-[var(--accent-lamp)]"
+                  aria-hidden="true"
+                />
+                <span className="tnum truncate">
+                  Quote attached · {attachedQuote.quote.length.toLocaleString('en-US')} chars
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAttachedQuote(null)}
+                aria-label="Remove attached quote"
+                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--ink-primary)]"
+              >
+                <X size={12} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
+
+          {/* Composer (R13: send swaps cleanly to stop while streaming) */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSendText(inputValue);
+            }}
+            className="flex min-h-[44px] shrink-0 items-end gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-glass)] p-2.5"
+          >
+            <textarea
+              ref={composerRef}
+              rows={1}
+              data-lenis-prevent
+              disabled={!isOnline}
+              value={inputValue}
+              onChange={(e) => setInputValue(e.target.value)}
+              onKeyDown={handleComposerKeyDown}
+              placeholder={
+                isOnline
+                  ? MOCHI_UI_COPY.composerPlaceholder
+                  : 'Offline · local desk ready'
+              }
+              aria-label="Message Mochi"
+              className="max-h-[112px] min-h-[36px] flex-1 resize-none rounded-[6px] border border-[var(--border-interactive)] bg-[var(--bg-inset)] px-3 py-2 text-[14px] leading-[1.4] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--border-focus)] focus:outline-none disabled:opacity-55"
+            />
+            <TooltipGroup delay={300} closeDelay={80}>
+              {isBusy ? (
+                <AppTooltip content="Stop generating" side="top">
+                  <button
+                    type="button"
+                    onClick={() => stop()}
+                    aria-label="Stop generating"
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[6px] border border-[var(--border-warm)] bg-[var(--bg-elevated)] text-[var(--accent-lamp)] transition-[background-color,transform] duration-[120ms] hover:bg-[var(--accent-lamp-soft)] active:scale-[0.97]"
+                  >
+                    <Square size={13} strokeWidth={2.2} aria-hidden="true" />
+                  </button>
+                </AppTooltip>
+              ) : (
+                <AppTooltip content="Send message" shortcut="Enter" side="top">
+                  <button
+                    type="submit"
+                    disabled={!isOnline || !inputValue.trim()}
+                    aria-label="Send message"
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[6px] bg-[var(--accent-lamp)] text-[var(--ink-on-lamp)] transition-[background-color,transform] duration-[120ms] hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97] disabled:cursor-default disabled:opacity-40"
+                  >
+                    <ArrowUp size={16} strokeWidth={2.2} aria-hidden="true" />
+                  </button>
+                </AppTooltip>
+              )}
+            </TooltipGroup>
+          </form>
         </m.aside>
       ) : null}
     </AnimatePresence>

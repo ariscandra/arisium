@@ -48,18 +48,18 @@ export function TypographyPopover({
       ref={ref}
       role="dialog"
       aria-label="Reading typography"
-      className="popover absolute top-[44px] right-0 z-[var(--z-popover)] w-[276px] origin-top-right rounded-[10px] border border-[var(--border-default)] bg-[var(--bg-elevated)] p-3.5 text-[var(--ink-primary)] shadow-[0_14px_34px_rgba(4,7,13,0.6)]"
+      className="popover absolute top-[44px] right-0 z-[var(--z-popover)] w-[276px] origin-top-right rounded-[10px] border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] p-3.5 text-[var(--ink-primary)] shadow-[0_14px_34px_rgba(0,0,0,0.72)] backdrop-blur-xl"
     >
       {/* Font Family */}
       <div className="mb-3">
-        <span className="mb-1.5 block text-[11px] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase">
+        <span className="font-pixel mb-1.5 block text-[10px] leading-[1.2] font-normal tracking-[0.06em] text-[var(--ink-muted)] uppercase">
           Font
         </span>
         <div className="grid grid-cols-2 gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5">
           {(
             [
               { id: 'literata', label: 'Literata', className: 'font-serif' },
-              { id: 'sans', label: 'Source Sans 3', className: 'font-sans' },
+              { id: 'sans', label: 'Geist', className: 'font-sans' },
             ] as const
           ).map((opt) => {
             const active = prefs.fontFamily === opt.id;

@@ -1,6 +1,6 @@
 import { db as defaultDb, type ArisiumDb } from '@/lib/db/dexie';
 import {
-  DEFAULT_READER_PREFS,
+  createDefaultMochiState,
   type MochiState,
   type Note,
   type PinnedSite,
@@ -35,6 +35,7 @@ export function buildStarterSeed(timestamp = STARTER_SEED_EPOCH): {
       category: 'dle',
       visualType: 'cartridge',
       accentColor: 'indigo',
+      shellColor: null,
       iconUrl: null,
       description: 'Daily puzzle',
       sortOrder: 1000,
@@ -51,6 +52,7 @@ export function buildStarterSeed(timestamp = STARTER_SEED_EPOCH): {
       category: 'dle',
       visualType: 'cartridge',
       accentColor: 'sage',
+      shellColor: null,
       iconUrl: null,
       description: 'Daily puzzle',
       sortOrder: 2000,
@@ -67,6 +69,7 @@ export function buildStarterSeed(timestamp = STARTER_SEED_EPOCH): {
       category: 'dle',
       visualType: 'cartridge',
       accentColor: 'ochre',
+      shellColor: null,
       iconUrl: null,
       description: 'Daily word puzzle',
       sortOrder: 3000,
@@ -83,6 +86,7 @@ export function buildStarterSeed(timestamp = STARTER_SEED_EPOCH): {
       category: 'dle',
       visualType: 'cartridge',
       accentColor: 'plum',
+      shellColor: null,
       iconUrl: null,
       description: 'Daily category puzzle',
       sortOrder: 4000,
@@ -99,6 +103,7 @@ export function buildStarterSeed(timestamp = STARTER_SEED_EPOCH): {
       category: 'dle',
       visualType: 'cartridge',
       accentColor: 'teal',
+      shellColor: null,
       iconUrl: null,
       description: 'Daily football trivia',
       sortOrder: 5000,
@@ -160,24 +165,7 @@ export function buildStarterSeed(timestamp = STARTER_SEED_EPOCH): {
     },
   ];
 
-  const mochiState: MochiState = {
-    id: 'singleton',
-    energy: 88,
-    boredom: 18,
-    affection: 76,
-    lastTickAt: timestamp,
-    lastFedAt: null,
-    posXRatio: 0.55,
-    activityLevel: 'normal',
-    stayHere: false,
-    sfxEnabled: false,
-    proactiveNudgesEnabled: true,
-    showAmbientGreetings: true,
-    readerPrefs: { ...DEFAULT_READER_PREFS },
-    createdAt: timestamp,
-    updatedAt: timestamp,
-    deletedAt: null,
-  };
+  const mochiState: MochiState = createDefaultMochiState(timestamp);
 
   return { pins, notes, tasks, mochiState };
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
@@ -32,6 +32,8 @@ import {
   AppContextMenu,
   type ContextMenuEntry,
 } from '@/components/ui/ContextMenu';
+import { RevealGrid } from '@/components/ui/RevealGrid';
+import { AppTooltip, TooltipGroup } from '@/components/ui/Tooltip';
 import { copyTextToClipboard, formatRelativeTime } from '@/components/desk/pin-utils';
 import { buildBrainstormPrompt } from '@/lib/mochi/brainstorm';
 import { useHotkey, formatShortcut, useIsMac } from '@/lib/hooks/use-hotkey';
@@ -217,7 +219,7 @@ export function NotesWorkspaceIndex() {
   );
 
   return (
-    <div className="flex min-h-[calc(100dvh-172px)] overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-desk)]">
+    <div className="mx-auto flex h-[calc(100dvh-var(--utility-height)-var(--ledge-height)-48px)] min-h-[520px] w-full max-w-[1200px] overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-glass)] backdrop-blur-md">
       <NotesBinder
         notes={notes}
         collapsed={binderCollapsed}
@@ -232,18 +234,24 @@ export function NotesWorkspaceIndex() {
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             {binderCollapsed ? (
-              <button
-                type="button"
-                onClick={() => setBinderOverride(false)}
-                aria-label={`Show binder (${formatShortcut('mod+\\', isMac)})`}
-                title={`Show binder (${formatShortcut('mod+\\', isMac)})`}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)]"
-              >
-                <PanelLeftOpen size={15} strokeWidth={1.75} aria-hidden="true" />
-              </button>
+              <TooltipGroup>
+                <AppTooltip
+                  content="Show binder"
+                  shortcut={formatShortcut('mod+\\', isMac)}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setBinderOverride(false)}
+                    aria-label="Show binder"
+                    className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)]"
+                  >
+                    <PanelLeftOpen size={15} strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                </AppTooltip>
+              </TooltipGroup>
             ) : null}
             <div>
-              <h1 className="font-serif text-[24px] leading-[1.25] font-medium tracking-[-0.018em] text-[var(--ink-primary)]">
+              <h1 className="font-pixel text-[20px] leading-[1.2] font-normal tracking-[0.02em] text-[var(--ink-primary)]">
                 Study notes
               </h1>
             </div>
@@ -253,14 +261,16 @@ export function NotesWorkspaceIndex() {
             <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
               {notes.length} {notes.length === 1 ? 'sheet' : 'sheets'}
             </span>
-            <button
-              type="button"
-              onClick={() => void handleCreateNote()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-[6px] bg-[var(--accent-lamp)] px-3 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-[background-color,transform] duration-[110ms] hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
-            >
-              <Plus size={14} strokeWidth={2.2} aria-hidden="true" />
-              <span>New note</span>
-            </button>
+            {binderCollapsed || isNarrow || notes.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => void handleCreateNote()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-[6px] bg-[var(--accent-lamp)] px-3 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-[background-color,transform] duration-[110ms] hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
+              >
+                <Plus size={14} strokeWidth={2.2} aria-hidden="true" />
+                <span>New note</span>
+              </button>
+            ) : null}
           </div>
         </div>
 
@@ -271,15 +281,17 @@ export function NotesWorkspaceIndex() {
             </p>
           </section>
         ) : (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4">
+          <RevealGrid className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4">
             {sortedNotes.map((note) => {
-              const excerpt = extractNoteExcerpt(note.contentMarkdown, 140);
+              const excerpt = extractNoteExcerpt(note.contentMarkdown, note.title, 140);
               const aiMark = hasAiMark(note);
               return (
                 <AppContextMenu key={note.id} isCard entries={buildMenuEntries(note)}>
                   <article
                     role="button"
                     tabIndex={0}
+                    data-reveal-card
+                    style={{ '--reveal-radius': '6px' } as CSSProperties}
                     onClick={() => router.push(`/notes/${note.id}`)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -290,7 +302,7 @@ export function NotesWorkspaceIndex() {
                         void handleDeleteNote(note);
                       }
                     }}
-                    className="group relative flex min-h-[142px] cursor-pointer flex-col justify-between overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 transition-[transform,border-color,box-shadow] duration-[180ms] ease-[var(--ease-settle)] hover:-translate-y-[2px] hover:border-[var(--border-warm)] hover:shadow-[0_10px_22px_rgba(5,8,14,0.42)] active:scale-[0.97] active:duration-[120ms]"
+                    className="reveal-card group relative flex min-h-[142px] cursor-pointer flex-col justify-between overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-desk)] p-4 transition-[transform,border-color,box-shadow] duration-[180ms] ease-[var(--ease-settle)] hover:-translate-y-[2px] hover:border-[var(--border-warm)] hover:shadow-[0_10px_22px_rgba(0,0,0,0.62)] active:scale-[0.97] active:duration-[120ms]"
                   >
                     {/* Subtle 10px top-right corner fold cue */}
                     <span
@@ -361,7 +373,7 @@ export function NotesWorkspaceIndex() {
                 </AppContextMenu>
               );
             })}
-          </div>
+          </RevealGrid>
         )}
       </div>
     </div>

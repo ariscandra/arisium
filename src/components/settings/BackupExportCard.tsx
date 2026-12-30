@@ -1,13 +1,15 @@
 'use client';
 
 import { Download, Upload } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useRef, useState, type CSSProperties } from 'react';
 import {
   formatBackupValidationError,
   summarizeBackupCounts,
   workspaceBackupSchema,
   type WorkspaceBackup,
 } from '@/components/settings/backup-schema';
+import { TrashPurgeModal } from '@/components/settings/TrashPurgeModal';
+import { AppTooltip, TooltipGroup } from '@/components/ui/Tooltip';
 import { db } from '@/lib/db/dexie';
 import { useToast } from '@/lib/hooks/use-toast';
 import { syncEngine } from '@/lib/sync/engine';
@@ -49,7 +51,7 @@ export function BackupExportCard() {
     ]);
 
     const payload: WorkspaceBackup = {
-      version: 1,
+      version: 2,
       exportedAt: Date.now(),
       data: {
         pins,
@@ -208,72 +210,80 @@ export function BackupExportCard() {
   return (
     <section
       id="backup"
-      className="space-y-4 rounded-[10px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-6 py-5"
+      data-reveal-card
+      style={{ '--reveal-radius': '10px' } as CSSProperties}
+      className="reveal-card space-y-3 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-glass)] p-4 backdrop-blur-md"
     >
-      <div className="space-y-1">
-        <h2 className="text-[11px] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase">
-          DATA BACKUP
+      <div className="space-y-0.5">
+        <h2 className="font-pixel text-[10px] leading-[1.2] font-normal tracking-[0.06em] text-[var(--ink-muted)] uppercase">
+          BACKUP &amp; TRASH
         </h2>
-        <p className="text-[13px] leading-[1.45] text-[var(--ink-secondary)]">
-          Export your workspace directly from local storage as a JSON archive, or restore a validated backup.
+        <p className="text-[12.5px] leading-[1.4] text-[var(--ink-secondary)]">
+          Export a JSON archive from local storage, or restore a v1 or v2 backup.
         </p>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2.5">
-        <button
-          type="button"
-          onClick={() => void handleExport()}
-          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[7px] bg-[var(--accent-lamp)] px-3 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
-        >
-          <Download size={14} strokeWidth={1.85} aria-hidden="true" />
-          <span>Export backup</span>
-        </button>
+      <TooltipGroup>
+        <div className="flex flex-wrap items-center gap-2">
+          <AppTooltip content="Export JSON backup">
+            <button
+              type="button"
+              onClick={() => void handleExport()}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[7px] bg-[var(--accent-lamp)] px-3 text-[12.5px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] active:scale-[0.97]"
+            >
+              <Download size={13.5} strokeWidth={1.85} aria-hidden="true" />
+              <span>Export</span>
+            </button>
+          </AppTooltip>
 
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="application/json,.json"
-          aria-label="Import backup JSON file"
-          className="hidden"
-          onChange={(event) => {
-            const file = event.target.files?.[0] ?? null;
-            void handleFileSelected(file);
-          }}
-        />
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[7px] border border-[var(--border-default)] bg-[var(--bg-elevated)] px-3 text-[13px] font-medium text-[var(--ink-primary)] transition-colors duration-150 hover:border-[var(--border-warm)] active:scale-[0.97]"
-        >
-          <Upload size={14} strokeWidth={1.85} aria-hidden="true" />
-          <span>Import backup</span>
-        </button>
-      </div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/json,.json"
+            aria-label="Import backup JSON file"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0] ?? null;
+              void handleFileSelected(file);
+            }}
+          />
+          <AppTooltip content="Import JSON backup">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[7px] border border-[var(--border-default)] bg-[var(--bg-elevated)] px-3 text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors duration-150 hover:border-[var(--border-warm)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] active:scale-[0.97]"
+            >
+              <Upload size={13.5} strokeWidth={1.85} aria-hidden="true" />
+              <span>Import</span>
+            </button>
+          </AppTooltip>
+        </div>
+      </TooltipGroup>
 
       {importError ? (
         <p
           role="alert"
-          className="rounded-[7px] border border-[rgba(232,131,131,0.35)] bg-[var(--state-danger-bg)] px-3 py-2 text-[12.5px] text-[var(--state-danger)]"
+          className="rounded-[7px] border border-[rgba(232,131,131,0.35)] bg-[var(--state-danger-bg)] px-3 py-2 text-[12px] text-[var(--state-danger)]"
         >
           {importError}
         </p>
       ) : null}
 
       {pendingBackup && previewCounts ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-[var(--border-warm)] bg-[var(--bg-inset)] px-3.5 py-3">
-          <p className="tnum font-mono text-[12px] text-[var(--ink-primary)]">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[8px] border border-[var(--border-warm)] bg-[var(--bg-inset)] px-3 py-2.5">
+          <p className="tnum font-mono text-[11.5px] text-[var(--ink-primary)]">
             {previewCounts.documents} books · {previewCounts.notes} notes ·{' '}
             {previewCounts.tasks} tasks
           </p>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => {
                 setPendingBackup(null);
                 if (fileInputRef.current) fileInputRef.current.value = '';
               }}
-              className="h-7 cursor-pointer rounded-[6px] border border-[var(--border-default)] bg-transparent px-2.5 text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              className="h-7 cursor-pointer rounded-[6px] border border-[var(--border-default)] bg-transparent px-2.5 text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)]"
             >
               Cancel
             </button>
@@ -281,13 +291,17 @@ export function BackupExportCard() {
               type="button"
               disabled={committing}
               onClick={() => void handleCommitImport()}
-              className="h-7 cursor-pointer rounded-[6px] bg-[var(--accent-lamp)] px-2.5 text-[12px] font-semibold text-[var(--ink-on-lamp)] hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97] disabled:opacity-60"
+              className="h-7 cursor-pointer rounded-[6px] bg-[var(--accent-lamp)] px-2.5 text-[12px] font-semibold text-[var(--ink-on-lamp)] hover:bg-[var(--accent-lamp-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] active:scale-[0.97] disabled:opacity-60"
             >
               Restore backup
             </button>
           </div>
         </div>
       ) : null}
+
+      <div className="border-t border-[var(--border-subtle)]">
+        <TrashPurgeModal />
+      </div>
     </section>
   );
 }

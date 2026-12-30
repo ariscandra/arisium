@@ -1,8 +1,23 @@
 import type { Metadata, Viewport } from 'next';
-import { JetBrains_Mono, Literata, Source_Sans_3 } from 'next/font/google';
+import { Geist, JetBrains_Mono, Literata, Silkscreen } from 'next/font/google';
 import type { ReactNode } from 'react';
 import { MotionProvider } from '@/components/shell/MotionProvider';
+import { PixelSceneryHost } from '@/components/shell/PixelSceneryHost';
 import './globals.css';
+
+const silkscreen = Silkscreen({
+  subsets: ['latin'],
+  weight: ['400', '700'],
+  variable: '--font-silkscreen',
+  display: 'swap',
+});
+
+const geist = Geist({
+  subsets: ['latin'],
+  weight: 'variable',
+  variable: '--font-geist',
+  display: 'swap',
+});
 
 const literata = Literata({
   subsets: ['latin'],
@@ -10,13 +25,6 @@ const literata = Literata({
   style: ['normal', 'italic'],
   axes: ['opsz'],
   variable: '--font-literata',
-  display: 'swap',
-});
-
-const sourceSans = Source_Sans_3({
-  subsets: ['latin'],
-  weight: ['400', '500', '600'],
-  variable: '--font-source-sans',
   display: 'swap',
 });
 
@@ -48,7 +56,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: '#10141D',
+  themeColor: '#000000',
   colorScheme: 'dark',
 };
 
@@ -56,11 +64,10 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html
       lang="en"
-      className={`${literata.variable} ${sourceSans.variable} ${jetbrainsMono.variable}`}
+      className={`${silkscreen.variable} ${geist.variable} ${literata.variable} ${jetbrainsMono.variable}`}
     >
       <body>
-        <div className="room-ambient-backdrop" aria-hidden="true" />
-        <div className="room-ambient-grain" aria-hidden="true" />
+        <PixelSceneryHost />
         <MotionProvider>{children}</MotionProvider>
       </body>
     </html>

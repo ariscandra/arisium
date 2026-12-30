@@ -14,6 +14,12 @@ import {
   type SanitizerInstance,
 } from '@/lib/import/sanitize';
 import {
+  isCloudflareChallenge,
+  normalizeAo3Url,
+  parseServerHtml,
+  sanitizeServerHtml,
+} from '@/lib/import/server-html-parser';
+import {
   assertSafeUrl,
   isBlockedIp,
   MAX_FETCH_BYTES,
@@ -369,6 +375,162 @@ async function run() {
   }
   assert.ok(sizeBlocked, `Body exceeding ${MAX_FETCH_BYTES} bytes must abort with 413`);
   console.log('PASS 7: SSRF IPv4/IPv6/redirect/5MB streaming cutoff');
+
+  // 8. AO3 URL normalization
+  assert.equal(
+    normalizeAo3Url('https://archiveofourown.org/works/98922976/'),
+    'https://archiveofourown.org/works/98922976?view_full_work=true&view_adult=true',
+  );
+  assert.equal(
+    normalizeAo3Url('https://www.archiveofourown.org/works/12345/chapters/67890?view_full_work=false&foo=bar'),
+    'https://archiveofourown.org/works/12345?foo=bar&view_full_work=true&view_adult=true',
+  );
+  assert.equal(
+    normalizeAo3Url('https://example.com/works/123'),
+    'https://example.com/works/123',
+  );
+  console.log('PASS 8: AO3 URL normalization');
+
+  // 9. Cheerio server-html-parser: AO3 multi-chapter, locked, adult-consent, generic article, XSS
+  const ao3Server = parseServerHtml(
+    `<html><head><title>AO3 Fallback</title></head><body>
+      <div class="preface group">
+        <h2 class="title heading">Winter Tea</h2>
+        <h3 class="byline"><a rel="author">MidnightWriter</a></h3>
+        <div class="summary"><blockquote class="userstuff">Warm tea on a cold night.</blockquote></div>
+      </div>
+      <dl class="work meta"><dd class="freeform tags"><a class="tag">Comfort</a><a class="tag">Rain</a></dd></dl>
+      <div id="chapters">
+        <div class="chapter" id="chapter-1">
+          <h3 class="title"><a href="/works/1/chapters/1">Chapter 1: Steam</a></h3>
+          <div class="userstuff module">
+            <p onclick="evil()" style="color:red">First sip.</p>
+            <script>alert('xss')</script>
+            <div class="kudos">Ignore kudos</div>
+          </div>
+        </div>
+        <div class="chapter" id="chapter-2">
+          <h3 class="title"><a href="/works/1/chapters/2">Chapter 2: Quiet</a></h3>
+          <div class="userstuff module">
+            <p>Second sip with <a href="javascript:alert(1)">bad</a> and <a href="https://example.com/ok">good</a>.</p>
+            <img src="data:image/svg+xml,<svg onload=alert(1)>" alt="bad" />
+            <img src="https://example.com/pic.png" alt="tea" onerror="alert(2)" />
+          </div>
+        </div>
+      </div>
+    </body></html>`,
+    'https://archiveofourown.org/works/1?view_full_work=true&view_adult=true',
+  );
+  assert.equal(ao3Server.isAo3, true);
+  assert.equal(ao3Server.isLocked, false);
+  assert.equal(ao3Server.isAdultConsent, false);
+  assert.equal(ao3Server.title, 'Winter Tea');
+  assert.equal(ao3Server.author, 'MidnightWriter');
+  assert.deepEqual(ao3Server.tags, ['Comfort', 'Rain']);
+  assert.equal(ao3Server.chapters.length, 2);
+  assert.equal(ao3Server.chapters[0].title, 'Chapter 1: Steam');
+  assert.ok(ao3Server.chapters[0].contentMarkdown.includes('First sip.'));
+  assert.ok(!ao3Server.chapters[0].contentMarkdown.includes('Ignore kudos'));
+  assert.ok(!ao3Server.chapters[0].contentMarkdown.includes('alert'));
+  assert.ok(!ao3Server.chapters[1].contentMarkdown.includes('javascript:'));
+  assert.ok(!ao3Server.chapters[1].contentMarkdown.includes('data:image'));
+  assert.ok(ao3Server.chapters[1].contentMarkdown.includes('https://example.com/ok'));
+  assert.ok(ao3Server.chapters[1].contentMarkdown.includes('https://example.com/pic.png'));
+
+  const ao3Locked = parseServerHtml(
+    `<html><body><div class="locked"><p>This work is only available to registered users.</p></div></body></html>`,
+    'https://archiveofourown.org/works/2?view_full_work=true&view_adult=true',
+  );
+  assert.equal(ao3Locked.isAo3, true);
+  assert.equal(ao3Locked.isLocked, true);
+  assert.equal(ao3Locked.chapters.length, 0);
+
+  const ao3Adult = parseServerHtml(
+    `<html><body><p class="caution">This work could have adult content.</p><a href="/works/3?view_adult=true">Proceed</a></body></html>`,
+    'https://archiveofourown.org/works/3?view_full_work=true',
+  );
+  assert.equal(ao3Adult.isAo3, true);
+  assert.equal(ao3Adult.isAdultConsent, true);
+  assert.equal(ao3Adult.isLocked, false);
+  assert.equal(ao3Adult.chapters.length, 0);
+
+  const genericArticle = parseServerHtml(
+    `<html><head>
+      <meta property="og:title" content="Deep Focus Notes" />
+      <meta name="author" content="Aris" />
+    </head><body>
+      <nav>Top menu noise</nav>
+      <aside>Sidebar ads</aside>
+      <article>
+        <p>Readable body paragraph.</p>
+        <iframe src="https://evil.example"></iframe>
+        <svg><script>alert(9)</script></svg>
+      </article>
+      <footer>Copyright noise</footer>
+    </body></html>`,
+    'https://blog.example.com/focus',
+  );
+  assert.equal(genericArticle.isAo3, false);
+  assert.equal(genericArticle.title, 'Deep Focus Notes');
+  assert.equal(genericArticle.author, 'Aris');
+  assert.equal(genericArticle.chapters.length, 1);
+  assert.ok(genericArticle.chapters[0].contentMarkdown.includes('Readable body paragraph.'));
+  assert.ok(!genericArticle.chapters[0].contentMarkdown.includes('Top menu noise'));
+  assert.ok(!genericArticle.chapters[0].contentMarkdown.includes('Sidebar ads'));
+  assert.ok(!genericArticle.chapters[0].contentMarkdown.includes('Copyright noise'));
+
+  const sanitizedFrag = sanitizeServerHtml(
+    `<div style="color:red" onclick="boom()"><script>bad()</script><svg><path/></svg><a href="vbscript:evil()">link</a><img src="javascript:alert(1)" alt="x" /><span data-foo="bar">clean</span></div>`,
+  );
+  assert.ok(!/<script|<svg|onclick|style=|vbscript:|javascript:|data-foo/i.test(sanitizedFrag));
+  assert.ok(sanitizedFrag.includes('clean'));
+  assert.equal(isCloudflareChallenge('<html><title>Just a moment...</title></html>'), true);
+  assert.equal(isCloudflareChallenge('<html><body>Normal page</body></html>'), false);
+  console.log('PASS 9: Cheerio server-html-parser (AO3, locked, adult-consent, generic, XSS)');
+
+  // 10. Retry behavior on transient 525 + Chrome headers + 404/429 non-retry
+  const sleeps: number[] = [];
+  let attempts525 = 0;
+  let seenHeaders: Headers | null = null;
+  const retried = await safeFetchHtml('https://archiveofourown.org/works/98922976?view_full_work=true&view_adult=true', {
+    lookupFn: async () => ['93.184.216.34'],
+    sleepFn: async (ms) => {
+      sleeps.push(ms);
+    },
+    fetchImpl: async (_input, init) => {
+      attempts525 += 1;
+      seenHeaders = new Headers(init?.headers);
+      if (attempts525 < 3) {
+        return new Response('SSL handshake failed', { status: 525 });
+      }
+      return new Response('<html><body>ok</body></html>', { status: 200 });
+    },
+  });
+  assert.equal(attempts525, 3, 'Should retry transient 525 up to 3 attempts');
+  assert.deepEqual(sleeps, [1500, 3000], 'Should use 1500ms, 3000ms backoff');
+  assert.equal(retried.status, 200);
+  assert.ok(seenHeaders !== null);
+  const hdrs = seenHeaders as Headers;
+  assert.match(hdrs.get('user-agent') ?? '', /Chrome\/131/);
+  assert.equal(hdrs.get('referer'), 'https://archiveofourown.org/');
+
+  for (const status of [403, 404, 429] as const) {
+    let attempts = 0;
+    const res = await safeFetchHtml('https://example.com/resource', {
+      lookupFn: async () => ['93.184.216.34'],
+      sleepFn: async () => {
+        throw new Error(`Must not retry HTTP ${status}`);
+      },
+      fetchImpl: async () => {
+        attempts += 1;
+        return new Response('error', { status });
+      },
+    });
+    assert.equal(attempts, 1, `Must not retry HTTP ${status}`);
+    assert.equal(res.status, status);
+    assert.equal(res.html, '');
+  }
+  console.log('PASS 10: Transient 525 retry, Chrome headers, AO3 Referer & 403/404/429 non-retry');
 
   console.log('ALL IMPORT & SECURITY SELF-CHECKS PASSED');
 }

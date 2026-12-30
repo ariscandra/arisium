@@ -1,8 +1,16 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  BOWL_GRAVITY_PX_S2,
+  BOWL_PERSIST_DEBOUNCE_MS,
+  MochiBowlEngine,
+  checkWallClockAutoRefill,
+  getBowlVisualState,
+} from '@/lib/mochi/bowl-engine';
 import { workspaceBus, type MochiAnimState } from '@/lib/mochi/events';
 import {
+  AUTO_HUNGER_INTERVAL_MS,
   MochiPetEngine,
   WELCOME_BACK_GREETING,
   getAdaptiveTickMs,
@@ -11,12 +19,33 @@ import {
   isLateNightHour,
 } from '@/lib/mochi/pet-engine';
 import {
+  BUBBLE_GLOBAL_COOLDOWN_MS,
+  BUBBLE_TYPING_GRACE_MS,
+  computeCalendarDayGap,
+  createEmptyBubbleLedger,
+  evaluateProactiveBubble,
+  formatLocalDateKey,
+  getBubbleSuppressionReason,
+  recordBubbleShown,
+  type BubbleEvaluationData,
+  type BubbleSuppressionContext,
+} from '@/lib/mochi/proactive-bubbles';
+import { noopMochiSfx } from '@/lib/mochi/sfx';
+import {
   MOCHI_ANIMS,
   MOCHI_ATLAS,
   MOCHI_FX,
+  PERSIAN_CLIPS,
+  computePixelScale,
   kFrameAnchors,
+  resolvePersianFrame,
 } from '@/lib/mochi/sprite-manifest';
-import { noopMochiSfx } from '@/lib/mochi/sfx';
+import {
+  createDefaultMochiState,
+  type LibraryItem,
+  type PinnedSite,
+  type Task,
+} from '@/lib/types';
 
 function approx(actual: number, expected: number, eps = 0.05, label = '') {
   assert.ok(
@@ -25,38 +54,105 @@ function approx(actual: number, expected: number, eps = 0.05, label = '') {
   );
 }
 
-// 1. Sprite atlas files, byte caps, manifest completeness & flipped anchor math
+const BANNED_COPY_WORDS = [
+  'seamless',
+  'elevate',
+  'delightful',
+  'supercharge',
+  'unlock',
+  'harness',
+  'magic',
+  'oops',
+  'curated',
+  'ai-powered',
+  'command center',
+];
+
+function assertC1ToC15Copy(text: string, label: string) {
+  assert.ok(!text.includes('—'), `${label}: em-dash prohibited in "${text}"`);
+  assert.ok(!text.includes('!'), `${label}: exclamation mark prohibited in "${text}"`);
+  const lower = text.toLowerCase();
+  for (const word of BANNED_COPY_WORDS) {
+    assert.ok(
+      !lower.includes(word),
+      `${label}: banned word "${word}" found in "${text}"`,
+    );
+  }
+}
+
+// 1. Persian V2 sprite manifest, 29->14 clip coverage, x=16 flip symmetry, & DPR integer scaling
 {
   const appRoot = process.cwd();
-  const atlasSize = fs.statSync(
-    path.join(appRoot, 'public', 'sprites', 'mochi-maine-coon.png'),
-  ).size;
-  const fxSize = fs.statSync(
-    path.join(appRoot, 'public', 'sprites', 'mochi-fx.png'),
-  ).size;
-  assert.ok(atlasSize > 1000 && atlasSize <= 18 * 1024, `atlas size ${atlasSize} B > 18 KB`);
-  assert.ok(fxSize > 100 && fxSize <= 3 * 1024, `fx size ${fxSize} B > 3 KB`);
+  const manifestSource = fs.readFileSync(
+    path.join(appRoot, 'src', 'lib', 'mochi', 'sprite-manifest.ts'),
+    'utf8',
+  );
+  assert.ok(
+    !manifestSource.includes('mochi-maine-coon.png') &&
+      !manifestSource.includes('mochi-fx.png'),
+    'sprite-manifest.ts must contain zero legacy PNG sheet references',
+  );
+
+  const canonicalClips = Object.keys(PERSIAN_CLIPS);
+  assert.equal(canonicalClips.length, 14, 'Exactly 14 canonical Persian clips required');
 
   const allStates = Object.keys(MOCHI_ANIMS) as MochiAnimState[];
   assert.equal(allStates.length, 29, 'All 29 MochiAnimState definitions must exist');
   for (const state of allStates) {
     const def = MOCHI_ANIMS[state];
+    assert.ok(
+      def.clipKey in PERSIAN_CLIPS,
+      `${state} must map to a canonical Persian clip`,
+    );
     assert.equal(
       def.anchors.length,
       def.frames,
       `${state} anchors length must match frames`,
     );
     assert.equal(kFrameAnchors[state], def.anchors);
+    const resolved = resolvePersianFrame(state, 0);
+    assert.equal(resolved.frame.length, 32, `${state} frame height must be 32`);
+    assert.equal(resolved.frame[0].length, 32, `${state} frame width must be 32`);
   }
+
+  // Exact subset frame checks from ASSETS_V2_MANIFEST §1.7
+  assert.deepEqual([...MOCHI_ANIMS.CROUCH.frameIndices], [0]);
+  assert.deepEqual([...MOCHI_ANIMS.POUNCE.frameIndices], [0, 1, 2]);
+  assert.deepEqual([...MOCHI_ANIMS.JUMP_JOY.frameIndices], [0, 1, 2, 3]);
+  assert.deepEqual([...MOCHI_ANIMS.LAND.frameIndices], [2, 3]);
+  assert.deepEqual([...MOCHI_ANIMS.LOAF.frameIndices], [0, 1]);
+  assert.deepEqual([...MOCHI_ANIMS.LIE_DOWN.frameIndices], [0]);
+  assert.deepEqual([...MOCHI_ANIMS.WAKE_UP.frameIndices], [3]);
+  assert.deepEqual([...MOCHI_ANIMS.ROLL_OVER.frameIndices], [0]);
+  assert.deepEqual([...MOCHI_ANIMS.ROLL_BACK.frameIndices], [2]);
+  assert.deepEqual([...MOCHI_ANIMS.MEOW_CHAT.frameIndices], [1, 2]);
+  assert.deepEqual([...MOCHI_ANIMS.THINKING.frameIndices], [0, 2]);
+
+  // EAR_TWITCH micro-clip resolution
+  const earFrame = resolvePersianFrame('EAR_TWITCH', 1);
+  assert.equal(earFrame.clipKey, 'EAR_TWITCH');
+  assert.equal(earFrame.frame.length, 32);
+
   for (const rolled of ['ROLL_OVER', 'BELLY_UP', 'ROLL_BACK'] as const) {
     for (const anchor of kFrameAnchors[rolled]) {
       assert.equal(anchor.upright, false, `${rolled} must mark upright=false`);
     }
   }
-  assert.equal(getFlippedAnchorX(26), 22);
-  assert.equal(getFlippedAnchorX(0), 48);
+
+  assert.equal(MOCHI_ATLAS.artSize, 32);
+  assert.equal(getFlippedAnchorX(16), 16);
+  assert.equal(getFlippedAnchorX(0), 32);
+  assert.equal(getFlippedAnchorX(20), 12);
   assert.equal(getFlippedAnchorX(MOCHI_ATLAS.cellW), 0);
-  assert.ok(MOCHI_FX.treat_bowl_full && MOCHI_FX.mochi_head);
+
+  // Integer physical scaling at Windows 1.25x fractional DPR (zero shimmer)
+  const scale125 = computePixelScale(64, 1.25);
+  assert.equal(Number.isInteger(scale125.k), true);
+  assert.equal(scale125.k, 3);
+  assert.equal(scale125.backingPx, 96);
+  approx(scale125.cssPx, 76.8, 0.01, '1.25x integer CSS px');
+
+  assert.ok(MOCHI_FX.heart && MOCHI_FX.zzz && MOCHI_FX.sparkle && MOCHI_FX.crumb);
   noopMochiSfx.play('meow');
 }
 
@@ -152,23 +248,19 @@ function approx(actual: number, expected: number, eps = 0.05, label = '') {
 {
   let now = 1_750_000_000_000;
   const bellyEngine = new MochiPetEngine({ now: () => now, rng: () => 0.2 });
-  // Teleport > 80px ignored
   assert.equal(bellyEngine.onStroke(120, 0, 2, now), false);
   assert.equal(bellyEngine.petProgress, 0);
 
-  // Feed 22 logical px per stroke (44 CSS px @ 2x) x 5 = 110 logical px
   for (let i = 0; i < 4; i++) {
     assert.equal(bellyEngine.onStroke(44, 0, 2, now), true);
     assert.equal(bellyEngine.anim, 'PURR');
     assert.equal(bellyEngine.fx?.key, 'heart');
   }
-  // 5th stroke hits threshold -> ROLL_OVER (rng 0.2 < 0.5), affection -25
   bellyEngine.onStroke(44, 0, 2, now);
   assert.equal(bellyEngine.anim, 'ROLL_OVER');
   approx(bellyEngine.needs.affection, 25, 0.1, 'belly rub affection -25');
   assert.equal(bellyEngine.getCurrentAnchor().upright, false);
 
-  // Advance ROLL_OVER -> BELLY_UP
   for (let i = 0; i < 6; i++) {
     now += 150;
     bellyEngine.tick(150, now, 14);
@@ -176,7 +268,6 @@ function approx(actual: number, expected: number, eps = 0.05, label = '') {
   assert.equal(bellyEngine.anim, 'BELLY_UP');
   assert.equal(bellyEngine.getCurrentAnchor().upright, false);
 
-  // rng >= 0.5 chooses KNEAD
   const kneadEngine = new MochiPetEngine({ now: () => now, rng: () => 0.8 });
   for (let i = 0; i < 5; i++) {
     kneadEngine.onStroke(44, 0, 2, now);
@@ -184,7 +275,7 @@ function approx(actual: number, expected: number, eps = 0.05, label = '') {
   assert.equal(kneadEngine.anim, 'KNEAD');
 }
 
-// 6. Treat feeding -> TROT -> EAT_TREAT -> JUMP_JOY (-40 affection)
+// 6. Dropped treat feeding -> TROT -> EAT_TREAT -> JUMP_JOY (-40 affection)
 {
   let now = 1_750_000_000_000;
   const engine = new MochiPetEngine({
@@ -196,7 +287,6 @@ function approx(actual: number, expected: number, eps = 0.05, label = '') {
   assert.equal(engine.anim, 'TROT');
   assert.equal(engine.droppedTreat?.x, 460);
 
-  // Step until Mochi reaches treat & finishes eating
   let sawEat = false;
   let sawJump = false;
   for (let i = 0; i < 80; i++) {
@@ -245,7 +335,7 @@ function approx(actual: number, expected: number, eps = 0.05, label = '') {
 {
   let now = 1_750_000_000_000;
   const engine = new MochiPetEngine({ initialX: 400, now: () => now });
-  engine.onCursorMove(680, true, 950, 16, now); // > 400*2 px/s within 5.5 widths
+  engine.onCursorMove(680, true, 950, 16, now);
   assert.equal(engine.anim, 'CROUCH');
 
   let sawPounce = false;
@@ -301,6 +391,559 @@ function approx(actual: number, expected: number, eps = 0.05, label = '') {
   assert.equal(workspaceBus.getSnapshot().anim, 'MEOW_CHAT');
 
   detach();
+}
+
+// 10. Pass 12 — Spatial Yielding (`mochi:chat-rect`) on desktop & narrow viewports
+{
+  let now = 1_750_000_000_000;
+  const engine = new MochiPetEngine({
+    initialX: 980,
+    config: { viewportWidth: 1280, spriteCssWidth: 64 },
+    now: () => now,
+  });
+
+  // Open desktop chat at left=876 (width 384, right 20 -> maxX = 876 - 64 - 16 = 796)
+  engine.setChatRect(
+    {
+      open: true,
+      left: 876,
+      top: 200,
+      width: 384,
+      height: 460,
+      viewportWidth: 1280,
+    },
+    now,
+  );
+  const [patrolMin, patrolMax] = engine.getActivePatrolBounds();
+  assert.equal(patrolMin, 24);
+  assert.equal(patrolMax, 796);
+  assert.equal(engine.anim, 'TROT', 'Overlapping Mochi must trot left to yield');
+  assert.equal(engine.dir, -1);
+
+  // After 1s at 120 px/s, Mochi moves ~120px leftward (980 -> 860)
+  for (let i = 0; i < 20; i++) {
+    now += 50;
+    engine.tick(50, now, 14);
+  }
+  approx(engine.x, 860, 6, 'yield trot moves at 120 px/s');
+
+  // Continue until arrival at 876 - 64 - 20 = 792 facing right (dir = 1) in ATTENTIVE_CHAT
+  for (let i = 0; i < 30; i++) {
+    now += 50;
+    engine.tick(50, now, 14);
+  }
+  assert.equal(engine.x, 792);
+  assert.equal(engine.dir, 1, 'Arriving after chat yield faces right toward Chat Box');
+  assert.equal(engine.anim, 'ATTENTIVE_CHAT');
+
+  // Drag-over-chat guard on releaseHold
+  engine.startHold(960, 50, now);
+  engine.releaseHold(now);
+  for (let i = 0; i < 40; i++) {
+    now += 33;
+    engine.tick(33, now, 14);
+  }
+  assert.ok(
+    engine.x <= patrolMax,
+    `Released over chat must settle <= ${patrolMax}, got ${engine.x}`,
+  );
+  assert.equal(engine.dir, 1);
+
+  // Closing chat restores full runway bounds & returns to IDLE_SIT
+  engine.setChatRect(
+    {
+      open: false,
+      left: 876,
+      top: 200,
+      width: 384,
+      height: 460,
+      viewportWidth: 1280,
+    },
+    now,
+  );
+  assert.equal(engine.getActivePatrolBounds()[1], 1280 - 64 - 24);
+  assert.equal(engine.anim, 'IDLE_SIT');
+
+  // Narrow viewport (< 768px) keeps full runway
+  const mobileEngine = new MochiPetEngine({
+    initialX: 300,
+    config: { viewportWidth: 480, spriteCssWidth: 56 },
+    now: () => now,
+  });
+  mobileEngine.setChatRect(
+    {
+      open: true,
+      left: 16,
+      top: 80,
+      width: 448,
+      height: 400,
+      viewportWidth: 480,
+    },
+    now,
+  );
+  assert.equal(mobileEngine.getActivePatrolBounds()[1], 480 - 56 - 24);
+  assert.equal(mobileEngine.anim, 'MEOW_CHAT');
+}
+
+// 11. Pass 12 — Walk-to-Bowl Eating (click-triggered & autonomous hunger)
+{
+  let now = 1_750_000_000_000;
+  let midpointCount = 0;
+  let completeResult: { energy: number; boredom: number; lastFedAt: number } | null = null;
+
+  const engine = new MochiPetEngine({
+    initialX: 400,
+    initialNeeds: { energy: 50, boredom: 40, affection: 50 },
+    config: { viewportWidth: 1280, spriteCssWidth: 64 },
+    now: () => now,
+    onBowlEatMidpoint: () => {
+      midpointCount++;
+    },
+    onBowlEatComplete: (res) => {
+      completeResult = res;
+    },
+  });
+
+  engine.setBowlState({ x: 520, width: 32, foodLevel: 100, lastFedAt: null }, now);
+  engine.walkToBowlAndEat(520, 32, 'bowl', now);
+  assert.equal(engine.anim, 'TROT', 'Click-triggered bowl feed uses TROT');
+
+  // Step through travel + 3500ms EAT_TREAT
+  let sawEat = false;
+  for (let i = 0; i < 160; i++) {
+    now += 50;
+    engine.tick(50, now, 14);
+    if (engine.getSnapshot().anim === 'EAT_TREAT') sawEat = true;
+    if (completeResult) break;
+  }
+
+  assert.equal(sawEat, true, 'Must enter EAT_TREAT at bowl');
+  assert.equal(midpointCount, 1, 'Midpoint callback fires exactly once at 1750ms');
+  assert.equal(engine.bowlFoodLevel, 75, 'Midpoint deducts 25 food');
+  assert.ok(completeResult !== null, 'Completion callback must fire at 3500ms');
+  assert.ok(engine.needs.energy >= 80, `Energy restored +35 (got ${engine.needs.energy})`);
+  assert.ok(engine.needs.boredom <= 26, `Boredom reduced -15 (got ${engine.needs.boredom})`);
+  assert.equal(engine.getSnapshot().anim, 'PURR', 'Bowl eating finishes in PURR');
+  assert.equal(engine.fx?.key, 'heart');
+
+  // Ambient EAR_TWITCH micro-clip exposes 'EAR_TWITCH' while preserving anim === 'IDLE_SIT'
+  let earNow = 1_750_000_000_000;
+  const earEngine = new MochiPetEngine({
+    now: () => earNow,
+    rng: () => 0.99, // pushes nextBlinkMs (~6s) and stateDurationMs high
+  });
+  earEngine.setAnim('IDLE_SIT', 20_000);
+  let sawEarTwitch = false;
+  for (let i = 0; i < 200; i++) {
+    earNow += 100;
+    earEngine.tick(100, earNow, 14);
+    if (earEngine.getActiveVisualClip() === 'EAR_TWITCH') {
+      assert.equal(earEngine.anim, 'IDLE_SIT');
+      sawEarTwitch = true;
+      break;
+    }
+  }
+  assert.equal(sawEarTwitch, true, 'IDLE_SIT triggers ambient EAR_TWITCH micro-clip');
+
+  // Autonomous hunger check: awake + idle + >= 90m unfed triggers WALK to bowl
+  let autoNow = 1_750_000_000_000;
+  const hungryEngine = new MochiPetEngine({
+    initialX: 350,
+    initialNeeds: { energy: 80, boredom: 20, affection: 50 },
+    lastFedAt: autoNow - AUTO_HUNGER_INTERVAL_MS - 1000,
+    now: () => autoNow,
+  });
+  hungryEngine.setBowlState({ x: 600, width: 32, foodLevel: 50 }, autoNow);
+  autoNow += 100;
+  hungryEngine.tick(100, autoNow, 14);
+  assert.equal(
+    hungryEngine.anim,
+    'WALK',
+    'Hungry awake idle Mochi autonomously walks to non-empty bowl',
+  );
+}
+
+// 12. Pass 12 — MochiBowlEngine drag hysteresis, gravity drop, chat clamp, 4 states & auto-refill
+{
+  let now = 1_750_000_000_000;
+  const bowl = new MochiBowlEngine({
+    viewportWidth: 1280,
+    bowlCssWidth: 32,
+    bowlCssHeight: 24,
+    xRatio: 0.5,
+    foodLevel: 100,
+    now: () => now,
+  });
+
+  // Visual state thresholds
+  assert.equal(getBowlVisualState(100, false), 'full');
+  assert.equal(getBowlVisualState(51, false), 'full');
+  assert.equal(getBowlVisualState(50, false), 'half');
+  assert.equal(getBowlVisualState(1, false), 'half');
+  assert.equal(getBowlVisualState(0, false), 'empty');
+  assert.equal(getBowlVisualState(100, true), 'refill_sparkle');
+
+  // <= 6px pointer movement is a click, NOT a drag
+  bowl.pointerDown(640, 700);
+  assert.equal(bowl.pointerMove(644, 697), false, '5px Euclidean stays below 6px hysteresis');
+  assert.equal(bowl.pointerUp(now).wasDrag, false);
+
+  // > 6px pointer movement enters drag, lifts above ledge, drops with 1500 px/s^2 gravity
+  bowl.pointerDown(640, 700);
+  assert.equal(bowl.pointerMove(700, 610), true);
+  assert.equal(bowl.dragging, true);
+  assert.equal(bowl.liftY, 90);
+
+  // Chat open clamp on release: chatLeft=720 -> max bowl x = 720 - 32 - 12 = 676
+  bowl.setChatRect({
+    open: true,
+    left: 720,
+    top: 200,
+    width: 384,
+    height: 460,
+    viewportWidth: 1280,
+  });
+  const drop = bowl.pointerUp(now);
+  assert.equal(drop.wasDrag, true);
+  assert.ok(bowl.x <= 676, `Bowl must clamp left of open chat (got ${bowl.x})`);
+
+  // Step gravity drop until settled, then verify 250ms debounced persist signal
+  let sawSettled = false;
+  let persistedRatio: number | null = null;
+  assert.equal(BOWL_GRAVITY_PX_S2, 1500);
+  for (let i = 0; i < 40; i++) {
+    now += 25;
+    const step = bowl.tick(25, now);
+    if (step.settled) sawSettled = true;
+    if (step.xRatioToPersist !== null) persistedRatio = step.xRatioToPersist;
+  }
+  assert.equal(sawSettled, true, 'Bowl must settle onto ledge via gravity');
+  assert.equal(bowl.liftY, 0);
+  assert.ok(
+    persistedRatio !== null,
+    `Debounced xRatioToPersist fires ${BOWL_PERSIST_DEBOUNCE_MS}ms after landing`,
+  );
+
+  // Stateless wall-clock auto-refill across reloads (45 mins default)
+  const emptyTime = 1_750_000_000_000;
+  const beforeThreshold = checkWallClockAutoRefill({
+    bowlFoodLevel: 0,
+    bowlAutoRefillMins: 45,
+    lastFedAt: emptyTime,
+    updatedAt: emptyTime,
+    nowMs: emptyTime + 44 * 60_000,
+  });
+  assert.equal(beforeThreshold.shouldRefill, false);
+
+  const reloadedBowl = new MochiBowlEngine({ now: () => emptyTime + 46 * 60_000 });
+  const hydrateRes = reloadedBowl.hydrate(
+    {
+      bowlXRatio: 0.78,
+      bowlFoodLevel: 0,
+      bowlLastRefillAt: null,
+      bowlAutoRefillMins: 45,
+      lastFedAt: emptyTime,
+      updatedAt: emptyTime,
+    },
+    1280,
+    32,
+    24,
+    emptyTime + 46 * 60_000,
+  );
+  assert.equal(hydrateRes.autoRefilled, true, 'Empty bowl auto-refills on reload after threshold');
+  assert.equal(reloadedBowl.foodLevel, 100);
+  assert.equal(reloadedBowl.getSnapshot(emptyTime + 46 * 60_000).visualState, 'refill_sparkle');
+
+  // Verify sparkle animates frames & returns to 'full' after 1000ms
+  let sparkleT = emptyTime + 46 * 60_000;
+  sparkleT += 150;
+  reloadedBowl.tick(150, sparkleT);
+  assert.equal(reloadedBowl.getSnapshot(sparkleT).frameIndex, 1);
+  sparkleT += 1000;
+  reloadedBowl.tick(100, sparkleT);
+  assert.equal(reloadedBowl.getSnapshot(sparkleT).visualState, 'full');
+}
+
+// 13. Pass 12 — Proactive Bubbles: 6 triggers, "dles" gap math, 7 suppressions & C1-C15 copy
+{
+  const baseNow = new Date(2026, 4, 15, 14, 0, 0, 0).getTime(); // 2026-05-15 14:00 local
+  const today = formatLocalDateKey(baseNow);
+  assert.equal(today, '2026-05-15');
+  assert.equal(computeCalendarDayGap('2026-05-12', '2026-05-15'), 3);
+  assert.equal(computeCalendarDayGap('2026-05-14', '2026-05-15'), 1);
+
+  const makePin = (
+    id: string,
+    title: string,
+    sortOrder: number,
+    playedDate: string | null,
+  ): PinnedSite => ({
+    id,
+    title,
+    url: `https://example.com/${id}`,
+    category: 'dle',
+    visualType: 'cartridge',
+    accentColor: '#F2B866',
+    shellColor: null,
+    iconUrl: null,
+    description: null,
+    sortOrder,
+    playedDate,
+    lastVisitedAt: null,
+    createdAt: baseNow - 10_000,
+    updatedAt: baseNow - 10_000,
+    deletedAt: null,
+  });
+
+  const makeTask = (overrides: Partial<Task> = {}): Task => ({
+    id: 'task-1',
+    title: 'Review lecture notes',
+    description: null,
+    columnId: 'todo',
+    sortOrder: 0,
+    priority: 'medium',
+    tags: [],
+    dueAt: baseNow - 3600_000, // overdue
+    isAllDay: false,
+    syncToCalendar: false,
+    gcalEventId: null,
+    gcalSyncStatus: 'none',
+    gcalLastError: null,
+    completedAt: null,
+    createdAt: baseNow - 10_000,
+    updatedAt: baseNow - 10_000,
+    deletedAt: null,
+    ...overrides,
+  });
+
+  const makeDoc = (overrides: Partial<LibraryItem> = {}): LibraryItem => ({
+    id: 'doc-1',
+    title: 'A Very Long Study Monograph On Distributed Consensus Systems',
+    author: 'Author',
+    sourceType: 'md',
+    sourceUrl: null,
+    summary: null,
+    tags: [],
+    coverAccent: '#C48A3B',
+    wordCount: 12_000,
+    chapterCount: 8,
+    isBookmarked: false,
+    currentChapterIndex: 3,
+    scrollProgress: 0.45,
+    lastReadAt: baseNow - 16 * 3600_000,
+    createdAt: baseNow - 86_400_000,
+    updatedAt: baseNow - 16 * 3600_000,
+    deletedAt: null,
+    ...overrides,
+  });
+
+  const baseSuppression = (
+    overrides: Partial<BubbleSuppressionContext> = {},
+  ): BubbleSuppressionContext => ({
+    proactiveNudgesEnabled: true,
+    mochiProactiveBubbles: true,
+    chatOpen: false,
+    isTypingElement: false,
+    lastKeydownAtMs: 0,
+    hasOpenOverlay: false,
+    mochiAnim: 'IDLE_SIT',
+    nowMs: baseNow,
+    ledger: createEmptyBubbleLedger(),
+    ...overrides,
+  });
+
+  // All 7 suppression rules verified
+  assert.equal(
+    getBubbleSuppressionReason(baseSuppression({ proactiveNudgesEnabled: false })),
+    'quiet_study_mode',
+  );
+  assert.equal(
+    getBubbleSuppressionReason(baseSuppression({ mochiProactiveBubbles: false })),
+    'bubbles_disabled',
+  );
+  assert.equal(
+    getBubbleSuppressionReason(baseSuppression({ chatOpen: true })),
+    'chat_open',
+  );
+  assert.equal(
+    getBubbleSuppressionReason(baseSuppression({ isTypingElement: true })),
+    'active_typing',
+  );
+  assert.equal(
+    getBubbleSuppressionReason(
+      baseSuppression({ lastKeydownAtMs: baseNow - BUBBLE_TYPING_GRACE_MS + 500 }),
+    ),
+    'active_typing',
+  );
+  assert.equal(
+    getBubbleSuppressionReason(baseSuppression({ hasOpenOverlay: true })),
+    'overlay_open',
+  );
+  assert.equal(
+    getBubbleSuppressionReason(
+      baseSuppression({
+        ledger: {
+          lastShownAt: baseNow - BUBBLE_GLOBAL_COOLDOWN_MS + 1000,
+          byTrigger: {},
+        },
+      }),
+    ),
+    'global_cooldown',
+  );
+  assert.equal(
+    getBubbleSuppressionReason(baseSuppression({ mochiAnim: 'CURL_SLEEP' })),
+    'mochi_busy',
+  );
+
+  // Priority ordering across all 6 triggers + C1-C15 validation
+  const mochiState = createDefaultMochiState(baseNow);
+  mochiState.bowlFoodLevel = 0;
+  mochiState.energy = 40;
+
+  const fullData: BubbleEvaluationData = {
+    pins: [
+      makePin('p1', 'Wordle', 0, '2026-05-12'),
+      makePin('p2', 'Connections', 1, '2026-05-11'),
+    ],
+    tasks: [makeTask({ gcalSyncStatus: 'reconnect_needed' })],
+    documents: [makeDoc()],
+    mochiState,
+    calendarNeedsReconnect: true,
+    sessionStartedAtMs: baseNow - 65 * 60_000,
+    nowMs: baseNow,
+  };
+
+  // #1 Calendar reconnect wins first
+  const b1 = evaluateProactiveBubble(fullData, baseSuppression());
+  assert.equal(b1?.triggerId, 'calendar_reconnect');
+  assertC1ToC15Copy(b1!.text, 'calendar_reconnect');
+
+  // Mark #1 shown & advance past 15m cooldown -> #2 Daily "dles" (3-day gap!)
+  let ledger = recordBubbleShown(createEmptyBubbleLedger(), 'calendar_reconnect', baseNow);
+  const t2 = baseNow + BUBBLE_GLOBAL_COOLDOWN_MS + 1000;
+  const b2 = evaluateProactiveBubble(
+    { ...fullData, nowMs: t2 },
+    baseSuppression({ nowMs: t2, ledger }),
+  );
+  assert.equal(b2?.triggerId, 'daily_dles');
+  assert.equal(
+    b2?.text,
+    "Haven't played Wordle and Connections in 3 days. Ready for today's run?",
+  );
+  assert.equal(b2?.action?.actionType, 'open_url');
+  assert.equal(b2?.action?.pinId, 'p1');
+  assertC1ToC15Copy(b2!.text, 'daily_dles gap>=2');
+
+  // Daily "dles" variant: played yesterday, 2 unplayed
+  const b2b = evaluateProactiveBubble(
+    {
+      ...fullData,
+      calendarNeedsReconnect: false,
+      tasks: [],
+      pins: [
+        makePin('p1', 'Wordle', 0, '2026-05-14'),
+        makePin('p2', 'Connections', 1, '2026-05-14'),
+      ],
+    },
+    baseSuppression(),
+  );
+  assert.equal(
+    b2b?.text,
+    '2 daily games left for today. Want to start with Wordle?',
+  );
+  assertC1ToC15Copy(b2b!.text, 'daily_dles >=2 unplayed');
+
+  // Daily "dles" variant: 1 unplayed left
+  const b2c = evaluateProactiveBubble(
+    {
+      ...fullData,
+      calendarNeedsReconnect: false,
+      tasks: [],
+      pins: [
+        makePin('p1', 'Wordle', 0, '2026-05-15'),
+        makePin('p2', 'Connections', 1, '2026-05-14'),
+      ],
+    },
+    baseSuppression(),
+  );
+  assert.equal(b2c?.text, "Only Connections left for today's dailies.");
+  assertC1ToC15Copy(b2c!.text, 'daily_dles 1 unplayed');
+
+  // Mark #2 shown -> #3 Tasks due
+  ledger = recordBubbleShown(ledger, 'daily_dles', t2);
+  const t3 = t2 + BUBBLE_GLOBAL_COOLDOWN_MS + 1000;
+  const b3 = evaluateProactiveBubble(
+    { ...fullData, nowMs: t3 },
+    baseSuppression({ nowMs: t3, ledger }),
+  );
+  assert.equal(b3?.triggerId, 'tasks_due');
+  assert.equal(b3?.action?.href, '/board');
+  assertC1ToC15Copy(b3!.text, 'tasks_due');
+
+  // Mark #3 shown -> #4 Unfinished reading
+  ledger = recordBubbleShown(ledger, 'tasks_due', t3);
+  const t4 = t3 + BUBBLE_GLOBAL_COOLDOWN_MS + 1000;
+  const b4 = evaluateProactiveBubble(
+    { ...fullData, nowMs: t4 },
+    baseSuppression({ nowMs: t4, ledger }),
+  );
+  assert.equal(b4?.triggerId, 'unfinished_reading');
+  assert.ok(b4!.text.includes('Chapter 4 of '), '1-based chapter index');
+  assert.ok(b4!.text.includes('…'), 'Long title truncated cleanly');
+  assertC1ToC15Copy(b4!.text, 'unfinished_reading');
+
+  // Mark #4 shown -> #5 Bowl care (empty+hungry and auto-refill variant)
+  ledger = recordBubbleShown(ledger, 'unfinished_reading', t4);
+  const t5 = t4 + BUBBLE_GLOBAL_COOLDOWN_MS + 1000;
+  const b5 = evaluateProactiveBubble(
+    { ...fullData, nowMs: t5 },
+    baseSuppression({ nowMs: t5, ledger }),
+  );
+  assert.equal(b5?.triggerId, 'bowl_care');
+  assert.equal(b5?.action?.actionType, 'refill_bowl');
+  assertC1ToC15Copy(b5!.text, 'bowl_care');
+
+  const b5Refill = evaluateProactiveBubble(
+    { ...fullData, bowlJustRefilled: true, nowMs: t5 },
+    baseSuppression({ nowMs: t5, ledger }),
+  );
+  assert.equal(b5Refill?.triggerId, 'bowl_care');
+  assert.equal(b5Refill?.text, 'Fresh snacks in the bowl.');
+  assert.equal(b5Refill?.action, null);
+  assertC1ToC15Copy(b5Refill!.text, 'bowl_care refill');
+
+  // Mark #5 shown -> #6 Focus stretch break (>= 60m)
+  ledger = recordBubbleShown(ledger, 'bowl_care', t5);
+  const t6 = t5 + BUBBLE_GLOBAL_COOLDOWN_MS + 1000;
+  const b6 = evaluateProactiveBubble(
+    { ...fullData, nowMs: t6 },
+    baseSuppression({ nowMs: t6, ledger }),
+  );
+  assert.equal(b6?.triggerId, 'focus_late_night');
+  assert.equal(b6?.action?.actionType, 'open_chat');
+  assertC1ToC15Copy(b6!.text, 'focus_late_night stretch');
+
+  // Late-night water check-in (02:15 local, < 60m session)
+  const lateNightNow = new Date(2026, 4, 16, 2, 15, 0, 0).getTime();
+  const b6Night = evaluateProactiveBubble(
+    {
+      pins: [],
+      tasks: [],
+      documents: [],
+      mochiState: createDefaultMochiState(lateNightNow),
+      calendarNeedsReconnect: false,
+      sessionStartedAtMs: lateNightNow - 15 * 60_000,
+      nowMs: lateNightNow,
+    },
+    baseSuppression({ nowMs: lateNightNow }),
+  );
+  assert.equal(b6Night?.triggerId, 'focus_late_night');
+  assert.equal(
+    b6Night?.text,
+    'Quiet late session. Grab a sip of water when you pause.',
+  );
+  assert.equal(b6Night?.action, null);
+  assertC1ToC15Copy(b6Night!.text, 'focus_late_night water');
 }
 
 console.log('ALL MOCHI PET ENGINE SELF-CHECKS PASSED');
