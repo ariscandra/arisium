@@ -22,6 +22,7 @@ import { StudioUtilityBar } from '@/components/notes/StudioUtilityBar';
 import {
   TiptapMarkdownEditor,
   type EditorMode,
+  type TiptapEditorHandle,
 } from '@/components/notes/TiptapMarkdownEditor';
 import {
   createBlankNote,
@@ -41,14 +42,42 @@ export interface NoteStudioViewProps {
 
 const AUTOSAVE_DEBOUNCE_MS = 300;
 
-interface NoteEditorSessionProps {
+export interface PendingNoteSave {
+  noteId: string;
+  title: string;
+  content: string;
+  tags: string[];
+  dirty: boolean;
+}
+
+export function resolvePendingFlushSnapshot(
+  pending: PendingNoteSave,
+  expectedNoteId: string,
+  flushedMarkdown?: string,
+): { title: string; content: string; tags: string[] } | null {
+  if (pending.noteId !== expectedNoteId) return null;
+  let content = pending.content;
+  let dirty = pending.dirty;
+  if (flushedMarkdown !== undefined && flushedMarkdown !== content) {
+    content = flushedMarkdown;
+    dirty = true;
+  }
+  if (!dirty) return null;
+  return {
+    title: pending.title.trim() || 'Untitled note',
+    content,
+    tags: pending.tags,
+  };
+}
+
+export interface NoteEditorSessionProps {
   note: Note;
   allNotes: Note[];
   defaultMode: 'write' | 'source';
   autoTidy: boolean;
 }
 
-function NoteEditorSession({
+export function NoteEditorSession({
   note,
   allNotes,
   defaultMode,
@@ -82,17 +111,14 @@ function NoteEditorSession({
   const tagInputRef = useRef<HTMLInputElement>(null);
   const tidyAbortRef = useRef<AbortController | null>(null);
   const autoTidyRanRef = useRef(false);
-  const flushEditorRef = useRef<(() => string) | null>(null);
+  const editorHandleRef = useRef<TiptapEditorHandle | null>(null);
+  const modeRef = useRef<EditorMode>(defaultMode);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const noteRef = useRef<Note>(note);
   const contentRef = useRef<string>(note.contentMarkdown);
   const lastLocalSaveAtRef = useRef<number>(note.updatedAt);
-  const pendingRef = useRef<{
-    title: string;
-    content: string;
-    tags: string[];
-    dirty: boolean;
-  }>({
+  const pendingRef = useRef<PendingNoteSave>({
+    noteId: note.id,
     title: note.title,
     content: note.contentMarkdown,
     tags: note.tags,
@@ -103,10 +129,13 @@ function NoteEditorSession({
 
   useEffect(() => {
     contentRef.current = content;
-  }, [content]);
+    modeRef.current = mode;
+  }, [content, mode]);
 
-  // Apply genuine external updates (e.g. remote cloud sync) without echoing local saves.
+  // Apply genuine external updates (e.g. remote cloud sync) without echoing local saves
+  // and without overwriting noteRef before [noteId] cleanup flushes the outgoing note.
   useEffect(() => {
+    if (note.id !== noteRef.current.id) return;
     noteRef.current = note;
     if (
       note.updatedAt > lastLocalSaveAtRef.current &&
@@ -115,6 +144,7 @@ function NoteEditorSession({
     ) {
       queueMicrotask(() => {
         if (
+          noteRef.current.id !== note.id ||
           note.updatedAt <= lastLocalSaveAtRef.current ||
           pendingRef.current.dirty ||
           note.contentMarkdown === contentRef.current
@@ -140,29 +170,27 @@ function NoteEditorSession({
       saveTimerRef.current = null;
     }
 
-    const latestEditorMd = flushEditorRef.current?.();
-    if (
-      latestEditorMd !== undefined &&
-      latestEditorMd !== pendingRef.current.content
-    ) {
-      pendingRef.current.content = latestEditorMd;
-      contentRef.current = latestEditorMd;
-      pendingRef.current.dirty = true;
-    }
+    const latestEditorMd =
+      pendingRef.current.dirty || modeRef.current === 'source'
+        ? editorHandleRef.current?.flush()
+        : undefined;
+    const snapshot = resolvePendingFlushSnapshot(
+      pendingRef.current,
+      noteId,
+      latestEditorMd,
+    );
+    if (!snapshot) return;
 
-    if (!pendingRef.current.dirty) return;
-
-    const snapshot = {
-      title: pendingRef.current.title.trim() || 'Untitled note',
-      content: pendingRef.current.content,
-      tags: pendingRef.current.tags,
-    };
     pendingRef.current.dirty = false;
+    contentRef.current = snapshot.content;
+    pendingRef.current.content = snapshot.content;
 
     const nextWords = countWords(snapshot.content);
     const saved = await mutateLocal('notes', noteId, (prev, now) => {
       const base = prev ?? noteRef.current;
-      lastLocalSaveAtRef.current = Math.max(lastLocalSaveAtRef.current, now);
+      if (noteRef.current.id === noteId) {
+        lastLocalSaveAtRef.current = Math.max(lastLocalSaveAtRef.current, now);
+      }
       return {
         ...base,
         title: snapshot.title,
@@ -172,7 +200,12 @@ function NoteEditorSession({
         updatedAt: now,
       };
     });
-    lastLocalSaveAtRef.current = Math.max(lastLocalSaveAtRef.current, saved.updatedAt);
+    if (noteRef.current.id === noteId) {
+      lastLocalSaveAtRef.current = Math.max(
+        lastLocalSaveAtRef.current,
+        saved.updatedAt,
+      );
+    }
   }, [noteId]);
 
   const scheduleSave = useCallback(() => {
@@ -182,26 +215,75 @@ function NoteEditorSession({
     }, AUTOSAVE_DEBOUNCE_MS);
   }, [flushSave]);
 
-  // Flush pending edits only on note switch or unmount (never on autosave prop churn).
+  // Coordinated flush-then-swap on note switch or unmount (zero child-before-parent race).
   useEffect(() => {
+    const isSwitch = noteRef.current.id !== note.id;
+    if (isSwitch) {
+      const incoming = note;
+      const nextDefaultMode = defaultMode;
+      noteRef.current = incoming;
+      lastLocalSaveAtRef.current = incoming.updatedAt;
+      contentRef.current = incoming.contentMarkdown;
+      pendingRef.current = {
+        noteId: incoming.id,
+        title: incoming.title,
+        content: incoming.contentMarkdown,
+        tags: incoming.tags,
+        dirty: false,
+      };
+      autoTidyRanRef.current = false;
+      editorHandleRef.current?.switchDocument(
+        incoming.id,
+        incoming.contentMarkdown,
+      );
+      queueMicrotask(() => {
+        if (noteRef.current.id !== incoming.id) return;
+        setMode(nextDefaultMode);
+        setTitle(incoming.title);
+        setContent(incoming.contentMarkdown);
+        setTags(incoming.tags);
+        setTagDraft('');
+        setAddingTag(false);
+        setSelection('');
+        setTidyOpen(false);
+        setTidyStreaming(false);
+        setTidyText('');
+        setTidyError(null);
+        setBrainstormOpen(false);
+        setCreateTaskText(null);
+      });
+    }
+
     const pendingBox = pendingRef;
+    const editorHandleBox = editorHandleRef;
+    const cleanupNoteId = noteId;
+    const baseNoteForCleanup = noteRef.current;
+
     return () => {
       tidyAbortRef.current?.abort();
       if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
-      const pending = pendingBox.current;
-      if (pending.dirty) {
-        const snapshot = {
-          title: pending.title.trim() || 'Untitled note',
-          content: pending.content,
-          tags: pending.tags,
-        };
-        pending.dirty = false;
-        void mutateLocal('notes', noteId, (prev, now) => {
-          const base = prev ?? noteRef.current;
-          lastLocalSaveAtRef.current = Math.max(lastLocalSaveAtRef.current, now);
+      const flushedMd =
+        pendingBox.current.dirty || modeRef.current === 'source'
+          ? editorHandleBox.current?.flush()
+          : undefined;
+      const snapshot = resolvePendingFlushSnapshot(
+        pendingBox.current,
+        cleanupNoteId,
+        flushedMd,
+      );
+      if (snapshot) {
+        pendingBox.current.dirty = false;
+        void mutateLocal('notes', cleanupNoteId, (prev, now) => {
+          const base = prev ?? baseNoteForCleanup;
+          if (noteRef.current.id === cleanupNoteId) {
+            lastLocalSaveAtRef.current = Math.max(
+              lastLocalSaveAtRef.current,
+              now,
+            );
+          }
           return {
             ...base,
             title: snapshot.title,
@@ -213,6 +295,7 @@ function NoteEditorSession({
         });
       }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally run only when switching noteId
   }, [noteId]);
 
   // Flush on page hide / tab close.
@@ -292,7 +375,7 @@ function NoteEditorSession({
   }, [noteId, title, router, undoToast]);
 
   const handleStartTidy = useCallback(async () => {
-    const sourceMd = flushEditorRef.current?.() ?? content;
+    const sourceMd = editorHandleRef.current?.flush() ?? content;
     if (!sourceMd.trim()) {
       toast({ message: 'Write some text before tidying Markdown.', tone: 'default' });
       return;
@@ -353,13 +436,21 @@ function NoteEditorSession({
   }, [content, toast]);
 
   useEffect(() => {
-    if (autoTidy && !autoTidyRanRef.current) {
-      autoTidyRanRef.current = true;
-      window.setTimeout(() => {
-        void handleStartTidy();
-      }, 0);
+    if (!autoTidy) {
+      autoTidyRanRef.current = false;
+      return;
     }
-  }, [autoTidy, handleStartTidy]);
+    if (!autoTidyRanRef.current) {
+      autoTidyRanRef.current = true;
+      const timer = window.setTimeout(() => {
+        if (noteRef.current.id === noteId) {
+          void handleStartTidy();
+        }
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+    return undefined;
+  }, [autoTidy, noteId, handleStartTidy]);
 
   // Listen to Mochi right-click actions & Mochi AI tidyNote tool previews
   useEffect(() => {
@@ -690,9 +781,7 @@ function NoteEditorSession({
             onSlashTidy={() => void handleStartTidy()}
             onSlashBrainstorm={() => setBrainstormOpen(true)}
             onBlur={() => void flushSave()}
-            editorRefCallback={(flush) => {
-              flushEditorRef.current = flush;
-            }}
+            handleRef={editorHandleRef}
             focusTrigger={focusTrigger}
           />
         </div>

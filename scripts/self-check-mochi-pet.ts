@@ -11,6 +11,8 @@ import {
 import { workspaceBus, type MochiAnimState } from '@/lib/mochi/events';
 import {
   AUTO_HUNGER_INTERVAL_MS,
+  HEAD_TILT_DWELL_MS,
+  IDLE_SLEEP_MS,
   MochiPetEngine,
   WELCOME_BACK_GREETING,
   getAdaptiveTickMs,
@@ -19,13 +21,19 @@ import {
   isLateNightHour,
 } from '@/lib/mochi/pet-engine';
 import {
+  BUBBLE_EVENT_COOLDOWN_MS,
   BUBBLE_GLOBAL_COOLDOWN_MS,
+  BUBBLE_TASK_COMPLETED_COOLDOWN_MS,
   BUBBLE_TYPING_GRACE_MS,
+  MOCHI_MICRO_BUBBLES,
+  NOTE_COMPANION_PAUSE_MS,
   computeCalendarDayGap,
   createEmptyBubbleLedger,
+  evaluateEventBubble,
   evaluateProactiveBubble,
   formatLocalDateKey,
   getBubbleSuppressionReason,
+  getEventBubbleSuppressionReason,
   recordBubbleShown,
   type BubbleEvaluationData,
   type BubbleSuppressionContext,
@@ -70,7 +78,14 @@ const BANNED_COPY_WORDS = [
 
 function assertC1ToC15Copy(text: string, label: string) {
   assert.ok(!text.includes('—'), `${label}: em-dash prohibited in "${text}"`);
-  assert.ok(!text.includes('!'), `${label}: exclamation mark prohibited in "${text}"`);
+  assert.ok(
+    !text.includes('!!') && !text.includes('!?'),
+    `${label}: stacked exclamation prohibited in "${text}"`,
+  );
+  assert.ok(
+    !/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(text),
+    `${label}: decorative emoji prohibited in "${text}"`,
+  );
   const lower = text.toLowerCase();
   for (const word of BANNED_COPY_WORDS) {
     assert.ok(
@@ -80,7 +95,7 @@ function assertC1ToC15Copy(text: string, label: string) {
   }
 }
 
-// 1. Persian V2 sprite manifest, 29->14 clip coverage, x=16 flip symmetry, & DPR integer scaling
+// 1. Persian V2.5 sprite manifest, 29->19 clip coverage, x=16 flip symmetry, & DPR integer scaling
 {
   const appRoot = process.cwd();
   const manifestSource = fs.readFileSync(
@@ -94,7 +109,7 @@ function assertC1ToC15Copy(text: string, label: string) {
   );
 
   const canonicalClips = Object.keys(PERSIAN_CLIPS);
-  assert.equal(canonicalClips.length, 14, 'Exactly 14 canonical Persian clips required');
+  assert.equal(canonicalClips.length, 19, 'Exactly 19 canonical Persian clips required');
 
   const allStates = Object.keys(MOCHI_ANIMS) as MochiAnimState[];
   assert.equal(allStates.length, 29, 'All 29 MochiAnimState definitions must exist');
@@ -115,12 +130,32 @@ function assertC1ToC15Copy(text: string, label: string) {
     assert.equal(resolved.frame[0].length, 32, `${state} frame width must be 32`);
   }
 
-  // Exact subset frame checks from ASSETS_V2_MANIFEST §1.7
-  assert.deepEqual([...MOCHI_ANIMS.CROUCH.frameIndices], [0]);
+  // Pass 16 R2-14 un-aliased clips check
+  assert.equal(MOCHI_ANIMS.GROOM.clipKey, 'GROOM_PAW');
+  assert.equal(MOCHI_ANIMS.GROOM.frames, 4);
+  assert.equal(MOCHI_ANIMS.GROOM.frameMs, 200);
+  assert.equal(MOCHI_ANIMS.LOAF.clipKey, 'LOAF_AWAKE');
+  assert.equal(MOCHI_ANIMS.LOAF.frames, 4);
+  assert.equal(MOCHI_ANIMS.LOAF.frameMs, 420);
+  assert.notEqual(MOCHI_ANIMS.LOAF.clipKey, MOCHI_ANIMS.CURL_SLEEP.clipKey);
+  assert.equal(MOCHI_ANIMS.CURIOUS_LOOK.clipKey, 'HEAD_TILT');
+  assert.equal(MOCHI_ANIMS.CURIOUS_LOOK.frames, 3);
+  assert.equal(MOCHI_ANIMS.CURIOUS_LOOK.frameMs, 240);
+  assert.equal(MOCHI_ANIMS.CROUCH.clipKey, 'POUNCE_WIGGLE');
+  assert.equal(MOCHI_ANIMS.CROUCH.frames, 4);
+  assert.equal(MOCHI_ANIMS.CROUCH.frameMs, 110);
+  assert.equal(MOCHI_ANIMS.CROUCH.tickMs, 33);
+  assert.equal(MOCHI_ANIMS.YAWN.clipKey, 'YAWN_SIT');
+  assert.equal(MOCHI_ANIMS.YAWN.frames, 4);
+  assert.equal(MOCHI_ANIMS.YAWN.frameMs, 220);
+  assert.equal(MOCHI_ANIMS.YAWN.loop, false);
+
+  // Exact subset frame checks
+  assert.deepEqual([...MOCHI_ANIMS.CROUCH.frameIndices], [0, 1, 2, 3]);
   assert.deepEqual([...MOCHI_ANIMS.POUNCE.frameIndices], [0, 1, 2]);
   assert.deepEqual([...MOCHI_ANIMS.JUMP_JOY.frameIndices], [0, 1, 2, 3]);
   assert.deepEqual([...MOCHI_ANIMS.LAND.frameIndices], [2, 3]);
-  assert.deepEqual([...MOCHI_ANIMS.LOAF.frameIndices], [0, 1]);
+  assert.deepEqual([...MOCHI_ANIMS.LOAF.frameIndices], [0, 1, 2, 3]);
   assert.deepEqual([...MOCHI_ANIMS.LIE_DOWN.frameIndices], [0]);
   assert.deepEqual([...MOCHI_ANIMS.WAKE_UP.frameIndices], [3]);
   assert.deepEqual([...MOCHI_ANIMS.ROLL_OVER.frameIndices], [0]);
@@ -202,21 +237,32 @@ function assertC1ToC15Copy(text: string, label: string) {
   }
   approx(dayEngine.needs.energy, 78.0, 0.05, 'sleep energy recovery');
 
-  // Late-night idle autonomy favors LOAF/IDLE_SIT (roll 0.4 -> LOAF)
-  const lateChoice = new MochiPetEngine({ now: () => now, rng: () => 0.4 });
+  // Late-night idle autonomy favors LOAF/IDLE_SIT/GROOM/YAWN (roll 0.2 -> LOAF, 0.78 -> YAWN)
+  const lateChoice = new MochiPetEngine({ now: () => now, rng: () => 0.2 });
   lateChoice.setAnim('IDLE_SIT', 100);
   lateChoice.tick(200, now + 200, 2);
-  assert.equal(lateChoice.anim, 'LOAF', 'Late-night roll 0.4 chooses cozy LOAF');
+  assert.equal(lateChoice.anim, 'LOAF', 'Late-night roll 0.2 chooses cozy LOAF');
+
+  const lateYawn = new MochiPetEngine({ now: () => now, rng: () => 0.78 });
+  lateYawn.setAnim('IDLE_SIT', 100);
+  lateYawn.tick(200, now + 200, 2);
+  assert.equal(lateYawn.anim, 'YAWN', 'Late-night roll 0.78 chooses cozy YAWN');
 }
 
-// 3. Idle sleep after 5 min (300_000 ms) and low energy (<15)
+// 3. Pre-nap yawn -> LIE_DOWN -> CURL_SLEEP (approaching 5 min idle or energy < 22)
 {
   let now = 1_750_000_000_000;
   const engine = new MochiPetEngine({ now: () => now, rng: () => 0.5 });
-  // Advance 5 minutes with no user activity
-  now += 300_000;
+  // Advance to IDLE_SLEEP_MS - 10s -> pre-nap YAWN
+  now += IDLE_SLEEP_MS - 10_000;
   engine.tick(100, now, 23);
-  assert.equal(engine.anim, 'LIE_DOWN', 'Idle >=5 min starts LIE_DOWN');
+  assert.equal(engine.anim, 'YAWN', 'Approaching 5m idle triggers pre-nap YAWN');
+  for (let i = 0; i < 12; i++) {
+    now += 150;
+    engine.tick(150, now, 23);
+    if ((engine.anim as string) === 'LIE_DOWN') break;
+  }
+  assert.equal(engine.anim, 'LIE_DOWN', 'Pre-nap YAWN chains into LIE_DOWN');
   for (let i = 0; i < 6; i++) {
     now += 150;
     engine.tick(150, now, 23);
@@ -376,6 +422,20 @@ function assertC1ToC15Copy(text: string, label: string) {
   assert.equal(engine.anim, 'JUMP_JOY');
   assert.equal(engine.fx?.key, 'sparkle');
 
+  workspaceBus.emit('doc:imported', { documentId: 'd1', title: 'New Book' });
+  assert.equal(engine.anim, 'JUMP_JOY');
+  assert.equal(engine.fx?.key, 'sparkle');
+
+  workspaceBus.emit('library:chapters-synced', {
+    documentId: 'd1',
+    title: 'New Book',
+    addedCount: 2,
+    newTotal: 10,
+    firstNewChapterIndex: 8,
+  });
+  assert.equal(engine.anim, 'JUMP_JOY');
+  assert.equal(engine.fx?.key, 'sparkle');
+
   workspaceBus.emit('note:tidied', { targetType: 'note', targetId: 'n1' });
   assert.equal(engine.anim, 'PURR');
 
@@ -526,7 +586,7 @@ function assertC1ToC15Copy(text: string, label: string) {
   assert.equal(engine.getSnapshot().anim, 'PURR', 'Bowl eating finishes in PURR');
   assert.equal(engine.fx?.key, 'heart');
 
-  // Ambient EAR_TWITCH micro-clip exposes 'EAR_TWITCH' while preserving anim === 'IDLE_SIT'
+  // Ambient EAR_TWITCH micro-clip in BOTH IDLE_SIT and LOAF
   let earNow = 1_750_000_000_000;
   const earEngine = new MochiPetEngine({
     now: () => earNow,
@@ -544,6 +604,109 @@ function assertC1ToC15Copy(text: string, label: string) {
     }
   }
   assert.equal(sawEarTwitch, true, 'IDLE_SIT triggers ambient EAR_TWITCH micro-clip');
+
+  let loafEarNow = 1_750_000_000_000;
+  const loafEarEngine = new MochiPetEngine({
+    now: () => loafEarNow,
+    rng: () => 0.99,
+  });
+  loafEarEngine.setAnim('LOAF', 20_000);
+  let sawLoafEarTwitch = false;
+  for (let i = 0; i < 200; i++) {
+    loafEarNow += 100;
+    loafEarEngine.tick(100, loafEarNow, 14);
+    if (loafEarEngine.isEarTwitching()) {
+      assert.equal(loafEarEngine.anim, 'LOAF');
+      assert.equal(loafEarEngine.frameIndex, 2);
+      sawLoafEarTwitch = true;
+      break;
+    }
+  }
+  assert.equal(sawLoafEarTwitch, true, 'LOAF triggers ambient ear twitch without leaving loaf silhouette');
+
+  // Pass 16 R2-14 autonomous chains & contextual reactions
+  // 1) Post-meal groom: bowl EAT_TREAT -> PURR -> GROOM (50% chance; rng=0.2 < 0.5)
+  let groomNow = 1_750_000_000_000;
+  const groomEngine = new MochiPetEngine({
+    initialX: 500,
+    config: { stayHere: true },
+    now: () => groomNow,
+    rng: () => 0.2,
+  });
+  groomEngine.walkToBowlAndEat(520, 32, 'bowl', groomNow);
+  let sawPostMealGroom = false;
+  for (let i = 0; i < 160; i++) {
+    groomNow += 50;
+    groomEngine.tick(50, groomNow, 14);
+    if (groomEngine.anim === 'GROOM') {
+      sawPostMealGroom = true;
+      break;
+    }
+  }
+  assert.equal(sawPostMealGroom, true, 'Post-meal PURR chains into GROOM');
+
+  // 2) Post-loaf stretch: LOAF > 10s -> WAKE_STRETCH (35% chance; rng=0.2 < 0.35)
+  let stretchNow = 1_750_000_000_000;
+  const stretchEngine = new MochiPetEngine({
+    now: () => stretchNow,
+    rng: () => 0.2,
+  });
+  stretchEngine.setAnim('LOAF', 11_000);
+  for (let i = 0; i < 115; i++) {
+    stretchNow += 100;
+    stretchEngine.tick(100, stretchNow, 14);
+    if (stretchEngine.anim === 'WAKE_STRETCH') break;
+  }
+  assert.equal(stretchEngine.anim, 'WAKE_STRETCH', 'Leaving LOAF >10s chains into WAKE_STRETCH');
+
+  // 3) Typing-calm posture bias: <15s since keydown suppresses WALK/TROT
+  let typeNow = 1_750_000_000_000;
+  const typingEngine = new MochiPetEngine({
+    initialNeeds: { energy: 80, boredom: 85, affection: 50 },
+    now: () => typeNow,
+    rng: () => 0.1, // would pick WALK/TROT if not typing-calm
+  });
+  typingEngine.markTypingActivity(typeNow);
+  typingEngine.setAnim('IDLE_SIT', 100);
+  typeNow += 200;
+  typingEngine.tick(200, typeNow, 14);
+  assert.equal(typingEngine.anim, 'LOAF', 'Typing-calm bias suppresses WALK/TROT in favor of LOAF');
+
+  // 4) Hyper-mode playful CROUCH -> POUNCE
+  let hyperNow = 1_750_000_000_000;
+  const hyperEngine = new MochiPetEngine({
+    initialNeeds: { energy: 80, boredom: 70, affection: 50 },
+    config: { activityLevel: 'hyper' },
+    now: () => hyperNow,
+    rng: () => 0.5,
+  });
+  hyperEngine.setAnim('IDLE_SIT', 100);
+  hyperNow += 200;
+  hyperEngine.tick(200, hyperNow, 14);
+  assert.equal(hyperEngine.anim, 'CROUCH', 'Hyper bored Mochi enters CROUCH (POUNCE_WIGGLE)');
+
+  // 5) Cursor-proximity HEAD_TILT (450ms linger within 1.4-4.0 widths)
+  let tiltNow = 1_750_000_000_000;
+  const tiltEngine = new MochiPetEngine({
+    initialX: 400,
+    config: { spriteCssWidth: 64 },
+    now: () => tiltNow,
+  });
+  // Cursor at 400 + 32 + 160 = 592 (2.5 sprite widths right)
+  for (let i = 0; i < 10; i++) {
+    tiltNow += 50;
+    tiltEngine.onCursorMove(592, true, 10, 50, tiltNow);
+  }
+  assert.ok(HEAD_TILT_DWELL_MS === 450);
+  assert.equal(tiltEngine.anim, 'CURIOUS_LOOK', '450ms nearby cursor linger triggers HEAD_TILT');
+
+  // 6) Active-import curiosity -> CURIOUS_LOOK (HEAD_TILT)
+  let impNow = 1_750_000_000_000;
+  const impEngine = new MochiPetEngine({ now: () => impNow });
+  impEngine.setActiveImportPending(true, impNow);
+  impNow += 100;
+  impEngine.tick(100, impNow, 14);
+  assert.equal(impEngine.anim, 'CURIOUS_LOOK', 'Active background import triggers HEAD_TILT curiosity');
 
   // Autonomous hunger check: awake + idle + >= 90m unfed triggers WALK to bowl
   let autoNow = 1_750_000_000_000;
@@ -752,7 +915,16 @@ function assertC1ToC15Copy(text: string, label: string) {
     ...overrides,
   });
 
-  // All 7 suppression rules verified
+  // Verify 5m scheduled cooldown & 90s event lane constants
+  assert.equal(BUBBLE_GLOBAL_COOLDOWN_MS, 300_000, 'Scheduled cooldown must be 5m');
+  assert.equal(BUBBLE_EVENT_COOLDOWN_MS, 90_000, 'Event lane cooldown must be 90s');
+  assert.equal(BUBBLE_TASK_COMPLETED_COOLDOWN_MS, 180_000, 'task_completed cooldown must be 180s');
+  assertC1ToC15Copy(WELCOME_BACK_GREETING, 'WELCOME_BACK_GREETING');
+  for (const [k, text] of Object.entries(MOCHI_MICRO_BUBBLES)) {
+    assertC1ToC15Copy(text, `micro_bubble.${k}`);
+  }
+
+  // All 7 suppression rules verified (including hidden tab)
   assert.equal(
     getBubbleSuppressionReason(baseSuppression({ proactiveNudgesEnabled: false })),
     'quiet_study_mode',
@@ -794,8 +966,96 @@ function assertC1ToC15Copy(text: string, label: string) {
     getBubbleSuppressionReason(baseSuppression({ mochiAnim: 'CURL_SLEEP' })),
     'mochi_busy',
   );
+  assert.equal(
+    getBubbleSuppressionReason(baseSuppression({ isDocumentHidden: true })),
+    'tab_hidden',
+  );
 
-  // Priority ordering across all 6 triggers + C1-C15 validation
+  // Event lane independence: scheduled bubble 10s ago does NOT block event lane!
+  const recentScheduledLedger = recordBubbleShown(
+    createEmptyBubbleLedger(),
+    'ambient_chatter',
+    baseNow - 10_000,
+  );
+  assert.equal(
+    getBubbleSuppressionReason(baseSuppression({ ledger: recentScheduledLedger })),
+    'global_cooldown',
+  );
+  assert.equal(
+    getEventBubbleSuppressionReason(baseSuppression({ ledger: recentScheduledLedger })),
+    null,
+    'Scheduled bubble must NOT silence independent 90s event lane',
+  );
+
+  // Event triggers: new_chapters, doc_imported, task_completed
+  const evNewChapters = evaluateEventBubble(
+    {
+      kind: 'new_chapters',
+      documentId: 'doc-ao3',
+      title: 'The Long Fic',
+      addedCount: 2,
+      firstNewChapterIndex: 14,
+    },
+    baseSuppression({ ledger: recentScheduledLedger }),
+  );
+  assert.equal(evNewChapters?.triggerId, 'new_chapters');
+  assert.equal(
+    evNewChapters?.text,
+    'New chapters dropped for The Long Fic. (+2, nya~)',
+  );
+  assert.equal(evNewChapters?.action?.label, 'Read ch. 15');
+  assert.equal(
+    evNewChapters?.action?.href,
+    '/library/doc-ao3/read?chapter=15',
+  );
+  assertC1ToC15Copy(evNewChapters!.text, 'new_chapters');
+
+  // Event lane enforces 90s cooldown after event bubble shown
+  const afterEventLedger = recordBubbleShown(
+    recentScheduledLedger,
+    'new_chapters',
+    baseNow,
+    { entityKey: 'doc-ao3' },
+  );
+  assert.equal(
+    getEventBubbleSuppressionReason(
+      baseSuppression({ nowMs: baseNow + 30_000, ledger: afterEventLedger }),
+    ),
+    'event_cooldown',
+  );
+
+  const evImported = evaluateEventBubble(
+    {
+      kind: 'doc_imported',
+      documentId: 'doc-new',
+      title: 'Clean Guide',
+      isMessyPlaintext: false,
+    },
+    baseSuppression({
+      nowMs: baseNow + BUBBLE_EVENT_COOLDOWN_MS + 1000,
+      ledger: afterEventLedger,
+    }),
+  );
+  assert.equal(evImported?.triggerId, 'doc_imported');
+  assert.equal(evImported?.action?.href, '/library/doc-new');
+  assertC1ToC15Copy(evImported!.text, 'doc_imported');
+
+  const evTask = evaluateEventBubble(
+    {
+      kind: 'task_completed',
+      taskId: 'task-99',
+      title: 'Ship Pass 16',
+    },
+    baseSuppression({
+      nowMs: baseNow + BUBBLE_EVENT_COOLDOWN_MS + 1000,
+      ledger: afterEventLedger,
+    }),
+  );
+  assert.equal(evTask?.triggerId, 'task_completed');
+  assert.equal(evTask?.text, 'Nice work checking that off. Happy little hop!');
+  assertC1ToC15Copy(evTask!.text, 'task_completed');
+
+  // Priority ordering across scheduled triggers + updated v2.5 copy
   const mochiState = createDefaultMochiState(baseNow);
   mochiState.bowlFoodLevel = 0;
   mochiState.energy = 40;
@@ -806,10 +1066,11 @@ function assertC1ToC15Copy(text: string, label: string) {
       makePin('p2', 'Connections', 1, '2026-05-11'),
     ],
     tasks: [makeTask({ gcalSyncStatus: 'reconnect_needed' })],
-    documents: [makeDoc()],
+    documents: [makeDoc({ lastReadAt: baseNow - 4 * 3600_000 })], // 4h >= 3h threshold!
     mochiState,
     calendarNeedsReconnect: true,
     sessionStartedAtMs: baseNow - 65 * 60_000,
+    activeRoute: '/',
     nowMs: baseNow,
   };
 
@@ -818,24 +1079,35 @@ function assertC1ToC15Copy(text: string, label: string) {
   assert.equal(b1?.triggerId, 'calendar_reconnect');
   assertC1ToC15Copy(b1!.text, 'calendar_reconnect');
 
-  // Mark #1 shown & advance past 15m cooldown -> #2 Daily "dles" (3-day gap!)
+  // Mark #1 shown & advance past 5m cooldown -> #2 Tasks due
   let ledger = recordBubbleShown(createEmptyBubbleLedger(), 'calendar_reconnect', baseNow);
   const t2 = baseNow + BUBBLE_GLOBAL_COOLDOWN_MS + 1000;
   const b2 = evaluateProactiveBubble(
     { ...fullData, nowMs: t2 },
     baseSuppression({ nowMs: t2, ledger }),
   );
-  assert.equal(b2?.triggerId, 'daily_dles');
-  assert.equal(
-    b2?.text,
-    "Haven't played Wordle and Connections in 3 days. Ready for today's run?",
+  assert.equal(b2?.triggerId, 'tasks_due');
+  assert.equal(b2?.action?.href, '/board');
+  assertC1ToC15Copy(b2!.text, 'tasks_due');
+
+  // Mark #2 shown -> #3 Daily "dles" (3-day gap)
+  ledger = recordBubbleShown(ledger, 'tasks_due', t2);
+  const t3 = t2 + BUBBLE_GLOBAL_COOLDOWN_MS + 1000;
+  const b3 = evaluateProactiveBubble(
+    { ...fullData, nowMs: t3 },
+    baseSuppression({ nowMs: t3, ledger }),
   );
-  assert.equal(b2?.action?.actionType, 'open_url');
-  assert.equal(b2?.action?.pinId, 'p1');
-  assertC1ToC15Copy(b2!.text, 'daily_dles gap>=2');
+  assert.equal(b3?.triggerId, 'daily_dles');
+  assert.equal(
+    b3?.text,
+    'It has been 3 days since Wordle and Connections. Ready for a warm-up run?',
+  );
+  assert.equal(b3?.action?.actionType, 'open_url');
+  assert.equal(b3?.action?.pinId, 'p1');
+  assertC1ToC15Copy(b3!.text, 'daily_dles gap>=2');
 
   // Daily "dles" variant: played yesterday, 2 unplayed
-  const b2b = evaluateProactiveBubble(
+  const b3b = evaluateProactiveBubble(
     {
       ...fullData,
       calendarNeedsReconnect: false,
@@ -848,13 +1120,13 @@ function assertC1ToC15Copy(text: string, label: string) {
     baseSuppression(),
   );
   assert.equal(
-    b2b?.text,
-    '2 daily games left for today. Want to start with Wordle?',
+    b3b?.text,
+    '2 daily games waiting for you, nya~ Start with Wordle?',
   );
-  assertC1ToC15Copy(b2b!.text, 'daily_dles >=2 unplayed');
+  assertC1ToC15Copy(b3b!.text, 'daily_dles >=2 unplayed');
 
   // Daily "dles" variant: 1 unplayed left
-  const b2c = evaluateProactiveBubble(
+  const b3c = evaluateProactiveBubble(
     {
       ...fullData,
       calendarNeedsReconnect: false,
@@ -866,22 +1138,11 @@ function assertC1ToC15Copy(text: string, label: string) {
     },
     baseSuppression(),
   );
-  assert.equal(b2c?.text, "Only Connections left for today's dailies.");
-  assertC1ToC15Copy(b2c!.text, 'daily_dles 1 unplayed');
+  assert.equal(b3c?.text, "Just Connections left to wrap up today's dailies.");
+  assertC1ToC15Copy(b3c!.text, 'daily_dles 1 unplayed');
 
-  // Mark #2 shown -> #3 Tasks due
-  ledger = recordBubbleShown(ledger, 'daily_dles', t2);
-  const t3 = t2 + BUBBLE_GLOBAL_COOLDOWN_MS + 1000;
-  const b3 = evaluateProactiveBubble(
-    { ...fullData, nowMs: t3 },
-    baseSuppression({ nowMs: t3, ledger }),
-  );
-  assert.equal(b3?.triggerId, 'tasks_due');
-  assert.equal(b3?.action?.href, '/board');
-  assertC1ToC15Copy(b3!.text, 'tasks_due');
-
-  // Mark #3 shown -> #4 Unfinished reading
-  ledger = recordBubbleShown(ledger, 'tasks_due', t3);
+  // Mark #3 shown -> #4 Unfinished reading (>= 3h, CTA -> /library/${doc.id}/read)
+  ledger = recordBubbleShown(ledger, 'daily_dles', t3);
   const t4 = t3 + BUBBLE_GLOBAL_COOLDOWN_MS + 1000;
   const b4 = evaluateProactiveBubble(
     { ...fullData, nowMs: t4 },
@@ -890,6 +1151,7 @@ function assertC1ToC15Copy(text: string, label: string) {
   assert.equal(b4?.triggerId, 'unfinished_reading');
   assert.ok(b4!.text.includes('Chapter 4 of '), '1-based chapter index');
   assert.ok(b4!.text.includes('…'), 'Long title truncated cleanly');
+  assert.equal(b4?.action?.href, '/library/doc-1/read');
   assertC1ToC15Copy(b4!.text, 'unfinished_reading');
 
   // Mark #4 shown -> #5 Bowl care (empty+hungry and auto-refill variant)
@@ -908,9 +1170,34 @@ function assertC1ToC15Copy(text: string, label: string) {
     baseSuppression({ nowMs: t5, ledger }),
   );
   assert.equal(b5Refill?.triggerId, 'bowl_care');
-  assert.equal(b5Refill?.text, 'Fresh snacks in the bowl.');
+  assert.equal(b5Refill?.text, 'Ooh, fresh snacks in the bowl, nya~');
   assert.equal(b5Refill?.action, null);
   assertC1ToC15Copy(b5Refill!.text, 'bowl_care refill');
+
+  // Note companion trigger on /notes/[id] with >=150 words and >=15s typing pause
+  const noteComp = evaluateProactiveBubble(
+    {
+      pins: [],
+      tasks: [],
+      documents: [],
+      mochiState: createDefaultMochiState(baseNow),
+      calendarNeedsReconnect: false,
+      sessionStartedAtMs: baseNow - 10 * 60_000,
+      activeRoute: '/notes/note-42',
+      activeNote: {
+        id: 'note-42',
+        wordCount: 180,
+        updatedAt: baseNow - 25_000,
+        deletedAt: null,
+      },
+      lastKeydownAtMs: baseNow - NOTE_COMPANION_PAUSE_MS - 1000,
+      nowMs: baseNow,
+    },
+    baseSuppression({ nowMs: baseNow }),
+  );
+  assert.equal(noteComp?.triggerId, 'note_companion');
+  assert.equal(noteComp?.action?.intent, 'brainstorm');
+  assertC1ToC15Copy(noteComp!.text, 'note_companion');
 
   // Mark #5 shown -> #6 Focus stretch break (>= 60m)
   ledger = recordBubbleShown(ledger, 'bowl_care', t5);
@@ -940,10 +1227,31 @@ function assertC1ToC15Copy(text: string, label: string) {
   assert.equal(b6Night?.triggerId, 'focus_late_night');
   assert.equal(
     b6Night?.text,
-    'Quiet late session. Grab a sip of water when you pause.',
+    'Quiet late session. Grab a sip of water when you pause, meow.',
   );
   assert.equal(b6Night?.action, null);
   assertC1ToC15Copy(b6Night!.text, 'focus_late_night water');
+
+  // Ambient chatter fallback on / (afternoon)
+  const bAmbient = evaluateProactiveBubble(
+    {
+      pins: [],
+      tasks: [],
+      documents: [],
+      mochiState: createDefaultMochiState(baseNow),
+      calendarNeedsReconnect: false,
+      sessionStartedAtMs: baseNow - 10 * 60_000,
+      activeRoute: '/',
+      nowMs: baseNow,
+    },
+    baseSuppression({ nowMs: baseNow }),
+  );
+  assert.equal(bAmbient?.triggerId, 'ambient_chatter');
+  assert.equal(
+    bAmbient?.text,
+    'Just loafing on the ledge while you work, purr~',
+  );
+  assertC1ToC15Copy(bAmbient!.text, 'ambient_chatter afternoon');
 }
 
 console.log('ALL MOCHI PET ENGINE SELF-CHECKS PASSED');

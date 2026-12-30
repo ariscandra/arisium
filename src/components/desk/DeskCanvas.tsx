@@ -61,6 +61,7 @@ import {
 import { formatShortcut, useHotkey, useIsMac } from '@/lib/hooks/use-hotkey';
 import { useToast } from '@/lib/hooks/use-toast';
 import { workspaceBus } from '@/lib/mochi/events';
+import { shouldCelebrateDailiesToday } from '@/lib/mochi/proactive-bubbles';
 import { isSafeHttpUrl } from '@/lib/sync/schemas';
 import type { PinCategory, PinnedSite } from '@/lib/types';
 
@@ -214,13 +215,26 @@ export function DeskCanvas() {
   const handleTogglePlayed = useCallback(
     (pin: PinnedSite) => {
       const today = todayLocalIso();
+      const markingPlayed = pin.playedDate !== today;
+      const completesAllDailies =
+        markingPlayed &&
+        pin.category === 'dle' &&
+        gamePins.length > 0 &&
+        gamePins.every((item) => item.id === pin.id || item.playedDate === today);
+
       void mutateLocal('pins', pin.id, (prev, now) => {
         const base = prev ?? pin;
         const nextPlayedDate = base.playedDate === today ? null : today;
         return { ...base, playedDate: nextPlayedDate, updatedAt: now };
       });
+
+      if (completesAllDailies && shouldCelebrateDailiesToday(today)) {
+        workspaceBus.emit('desk:dailies-complete', {
+          count: gamePins.length,
+        });
+      }
     },
-    [],
+    [gamePins],
   );
 
   const handleCopyLink = useCallback(
@@ -435,7 +449,7 @@ export function DeskCanvas() {
       entries={canvasMenuEntries}
       className="min-h-[calc(100dvh-var(--utility-height)-var(--ledge-height)-24px)]"
     >
-      <div className="mx-auto w-full max-w-[1200px] space-y-6">
+      <div className="mx-auto w-full max-w-[960px] space-y-6">
         {/* Header Row */}
         <header className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="font-pixel text-[20px] leading-[1.2] font-normal tracking-[0.02em] text-[var(--ink-primary)]">
@@ -485,9 +499,15 @@ export function DeskCanvas() {
               >
                 DAILY GAMES
               </h2>
-              <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
-                {gamePins.length} · {playedTodayCount} played today
-              </span>
+              {gamePins.length > 0 && playedTodayCount === gamePins.length ? (
+                <span className="tnum inline-flex items-center rounded-full border border-[var(--state-success)]/40 bg-[var(--state-success-bg)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--state-success)]">
+                  All {gamePins.length} cleared today
+                </span>
+              ) : (
+                <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
+                  {gamePins.length} · {playedTodayCount} played today
+                </span>
+              )}
             </div>
 
             <TooltipGroup>

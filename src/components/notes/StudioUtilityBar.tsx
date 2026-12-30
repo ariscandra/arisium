@@ -16,6 +16,7 @@ import { useSync } from '@/components/shell/SyncProvider';
 import { GlideHighlightList } from '@/components/ui/GlideHighlightList';
 import { AppTooltip, TooltipGroup } from '@/components/ui/Tooltip';
 import { formatWordCount } from '@/lib/import/sanitize';
+import { useBackgroundImports } from '@/lib/import/background-import';
 import { formatShortcut, useIsMac } from '@/lib/hooks/use-hotkey';
 import { NOTE_KIND_OPTIONS } from '@/components/notes/note-utils';
 import type { EditorMode } from '@/components/notes/TiptapMarkdownEditor';
@@ -69,6 +70,7 @@ export function StudioUtilityBar({
   brainstormAnchorRef,
 }: StudioUtilityBarProps) {
   const { sync } = useSync();
+  const activeImports = useBackgroundImports();
   const isMac = useIsMac();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -99,24 +101,36 @@ export function StudioUtilityBar({
   }, [menuOpen]);
 
   const syncDot = (() => {
-    switch (sync.status) {
-      case 'offline':
-        return { cls: 'bg-[var(--state-warn)]', tip: 'Offline · saved locally' };
-      case 'auth_expired':
-        return { cls: 'bg-[var(--state-warn)]', tip: 'Session expired' };
-      case 'error':
-        return { cls: 'bg-[var(--state-danger)]', tip: 'Sync retry needed' };
-      case 'syncing':
-        return { cls: 'bg-[var(--accent-lamp)]', tip: 'Syncing' };
-      default:
-        return {
-          cls: 'bg-[var(--state-success)]',
-          tip:
-            sync.pendingCount > 0
-              ? `Saved locally · ${sync.pendingCount}`
-              : 'Saved locally · Synced',
-        };
+    const base = (() => {
+      switch (sync.status) {
+        case 'offline':
+          return { cls: 'bg-[var(--state-warn)]', tip: 'Offline · saved locally' };
+        case 'auth_expired':
+          return { cls: 'bg-[var(--state-warn)]', tip: 'Session expired' };
+        case 'error':
+          return { cls: 'bg-[var(--state-danger)]', tip: 'Sync retry needed' };
+        case 'syncing':
+          return { cls: 'bg-[var(--accent-lamp)]', tip: 'Syncing' };
+        default:
+          return {
+            cls: 'bg-[var(--state-success)]',
+            tip:
+              sync.pendingCount > 0
+                ? `Saved locally · ${sync.pendingCount}`
+                : 'Saved locally · Synced',
+          };
+      }
+    })();
+
+    if (activeImports.length > 0) {
+      const hosts = activeImports.map((j) => j.hostLabel).join(', ');
+      return {
+        cls: 'bg-[var(--accent-lamp)] animate-pulse',
+        tip: `${base.tip} · Importing ${hosts}`,
+      };
     }
+
+    return base;
   })();
 
   const modeIndex = Math.max(

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   ArrowUpRight,
@@ -294,19 +295,16 @@ export function NotesBinder({
 
     return (
       <AppContextMenu key={note.id} isCard entries={buildMenuEntries(note)}>
-        <div
-          role="button"
-          tabIndex={0}
+        <Link
+          href={`/notes/${note.id}`}
+          prefetch={false}
           data-glide-item
-          onClick={() => {
-            if (!isRenaming) router.push(`/notes/${note.id}`);
+          onClick={(e) => {
+            if (isRenaming) e.preventDefault();
           }}
           onKeyDown={(e) => {
             if (isRenaming) return;
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              router.push(`/notes/${note.id}`);
-            } else if (e.key === 'F2') {
+            if (e.key === 'F2') {
               e.preventDefault();
               startRename(note);
             } else if (e.key === 'Delete') {
@@ -314,7 +312,7 @@ export function NotesBinder({
               void handleDeleteNote(note);
             }
           }}
-          className={`group relative z-[1] min-h-[54px] cursor-pointer rounded-[6px] px-2.5 py-2 text-left transition-colors duration-[110ms] ${
+          className={`group relative z-[1] block min-h-[54px] cursor-pointer rounded-[6px] px-2.5 py-2 text-left transition-colors duration-[110ms] ${
             isActive
               ? 'bg-[rgba(242,184,102,0.06)] text-[var(--ink-primary)]'
               : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
@@ -332,7 +330,10 @@ export function NotesBinder({
               ref={renameInputRef}
               type="text"
               value={renameDraft}
-              onClick={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+              }}
               onChange={(e) => setRenameDraft(e.target.value)}
               onBlur={() => void commitRename(note)}
               onKeyDown={(e) => {
@@ -375,7 +376,7 @@ export function NotesBinder({
               ) : null}
             </span>
           </div>
-        </div>
+        </Link>
       </AppContextMenu>
     );
   };

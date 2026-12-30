@@ -48,8 +48,10 @@ import { invalidateRevealGridCache } from '@/components/ui/RevealGrid';
 import { db } from '@/lib/db/dexie';
 import {
   mutateLocal,
+  mutateLocalBatch,
   restoreLocal,
   softDeleteLocal,
+  type AnyBatchMutationItem,
 } from '@/lib/db/mutations';
 import { formatShortcut, useHotkey, useIsMac } from '@/lib/hooks/use-hotkey';
 import { useToast } from '@/lib/hooks/use-toast';
@@ -67,12 +69,12 @@ const FILTER_PILLS: Array<{ id: BoardFilter; label: string }> = [
 const GCAL_OPEN_URL = 'https://calendar.google.com/calendar/r';
 
 const KANBAN_DROP_ANIMATION: DropAnimation = {
-  duration: 460,
+  duration: 200,
   easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
   sideEffects: defaultDropAnimationSideEffects({
     styles: {
       active: {
-        opacity: '0.4',
+        opacity: '0',
       },
     },
   }),
@@ -80,6 +82,60 @@ const KANBAN_DROP_ANIMATION: DropAnimation = {
 
 function isColumnId(value: string): value is TaskColumnId {
   return value === 'todo' || value === 'in_progress' || value === 'done';
+}
+
+export function applyDragMove(
+  draft: Record<TaskColumnId, Task[]>,
+  activeId: string,
+  overId: string,
+  targetColumn: TaskColumnId,
+): Record<TaskColumnId, Task[]> {
+  let sourceColumn: TaskColumnId | null = null;
+  let sourceIndex = -1;
+  for (const col of BOARD_COLUMNS) {
+    const idx = draft[col.id].findIndex((t) => t.id === activeId);
+    if (idx !== -1) {
+      sourceColumn = col.id;
+      sourceIndex = idx;
+      break;
+    }
+  }
+  if (!sourceColumn || sourceIndex === -1) return draft;
+  if (sourceColumn === targetColumn && isColumnId(overId)) return draft;
+
+  const movingTask = draft[sourceColumn][sourceIndex];
+  const targetList = draft[targetColumn];
+
+  let targetIndex = targetList.length;
+  if (!isColumnId(overId)) {
+    const overIdx = targetList.findIndex((t) => t.id === overId);
+    if (overIdx !== -1) {
+      targetIndex = overIdx;
+    }
+  }
+
+  if (sourceColumn === targetColumn) {
+    const clampedSame = Math.min(targetIndex, Math.max(0, targetList.length - 1));
+    if (clampedSame === sourceIndex) return draft;
+    const reordered = targetList.slice();
+    const [removed] = reordered.splice(sourceIndex, 1);
+    reordered.splice(clampedSame, 0, removed);
+    return {
+      ...draft,
+      [sourceColumn]: reordered,
+    };
+  }
+
+  const nextSource = draft[sourceColumn].filter((t) => t.id !== activeId);
+  const nextTarget = targetList.slice();
+  const clampedTarget = Math.max(0, Math.min(targetIndex, nextTarget.length));
+  nextTarget.splice(clampedTarget, 0, { ...movingTask, columnId: targetColumn });
+
+  return {
+    ...draft,
+    [sourceColumn]: nextSource,
+    [targetColumn]: nextTarget,
+  };
 }
 
 export function KanbanBoard() {
@@ -101,12 +157,22 @@ export function KanbanBoard() {
   const [inspectorFocusDue, setInspectorFocusDue] = useState(false);
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
   const [overColumnId, setOverColumnId] = useState<TaskColumnId | null>(null);
+  const [dragDraft, setDragDraft] = useState<Record<TaskColumnId, Task[]> | null>(null);
+  const [overlayWidth, setOverlayWidth] = useState<number | null>(null);
+  const [isDropping, setIsDropping] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [movePickerOpen, setMovePickerOpen] = useState(false);
 
   const reconnectedHandledRef = useRef(false);
   const newParamHandledRef = useRef(false);
   const focusParamHandledRef = useRef<string | null>(null);
+  const dragOriginColumnRef = useRef<TaskColumnId | null>(null);
+  const pendingCommitRef = useRef<{
+    targetColumn: TaskColumnId;
+    sortOrders: Map<string, number>;
+  } | null>(null);
+  const dropTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const draftFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const allTasks = useLiveQuery(
     () =>
@@ -134,29 +200,16 @@ export function KanbanBoard() {
     }),
   );
 
-  const filteredTasks = useMemo(() => {
-    if (filter === 'due') {
-      return allTasks.filter((task) => isTaskDueSoonOrOverdue(task));
-    }
-    if (filter === 'unsynced') {
-      return allTasks.filter(
-        (task) => task.dueAt !== null && task.gcalSyncStatus !== 'synced',
-      );
-    }
-    return allTasks;
-  }, [allTasks, filter]);
-
-  const tasksByColumn = useMemo(() => {
-    const grouped: Record<TaskColumnId, Task[]> = {
-      todo: [],
-      in_progress: [],
-      done: [],
-    };
-    for (const task of filteredTasks) {
-      grouped[task.columnId].push(task);
-    }
-    return grouped;
-  }, [filteredTasks]);
+  const matchesBoardFilter = useCallback(
+    (task: Task) => {
+      if (filter === 'due') return isTaskDueSoonOrOverdue(task);
+      if (filter === 'unsynced') {
+        return task.dueAt !== null && task.gcalSyncStatus !== 'synced';
+      }
+      return true;
+    },
+    [filter],
+  );
 
   const allTasksByColumn = useMemo(() => {
     const grouped: Record<TaskColumnId, Task[]> = {
@@ -169,6 +222,48 @@ export function KanbanBoard() {
     }
     return grouped;
   }, [allTasks]);
+
+  const tasksByColumn = useMemo(() => {
+    const source = dragDraft ?? allTasksByColumn;
+    return {
+      todo: source.todo.filter(matchesBoardFilter),
+      in_progress: source.in_progress.filter(matchesBoardFilter),
+      done: source.done.filter(matchesBoardFilter),
+    };
+  }, [dragDraft, allTasksByColumn, matchesBoardFilter]);
+
+  // Clear optimistic dragDraft once Dexie live query confirms committed order.
+  useEffect(() => {
+    const pending = pendingCommitRef.current;
+    if (!pending) return;
+
+    const committed = [...pending.sortOrders.entries()].every(([id, sortOrder]) => {
+      const row = allTasks.find((task) => task.id === id);
+      return (
+        row !== undefined &&
+        row.columnId === pending.targetColumn &&
+        row.sortOrder === sortOrder
+      );
+    });
+
+    if (committed) {
+      pendingCommitRef.current = null;
+      if (draftFallbackTimerRef.current) {
+        clearTimeout(draftFallbackTimerRef.current);
+        draftFallbackTimerRef.current = null;
+      }
+      queueMicrotask(() => {
+        setDragDraft(null);
+      });
+    }
+  }, [allTasks]);
+
+  useEffect(() => {
+    return () => {
+      if (dropTimerRef.current) clearTimeout(dropTimerRef.current);
+      if (draftFallbackTimerRef.current) clearTimeout(draftFallbackTimerRef.current);
+    };
+  }, []);
 
   const taskMap = useMemo(
     () => new Map(allTasks.map((task) => [task.id, task])),
@@ -523,14 +618,19 @@ export function KanbanBoard() {
   const handleSortColumn = useCallback(
     (columnId: TaskColumnId, mode: ColumnSortMode) => {
       const updates = buildSortColumnUpdates(allTasksByColumn[columnId], mode);
-      for (const update of updates) {
-        void mutateLocal('tasks', update.id, (prev, now) => {
+      if (updates.length === 0) return;
+      const batchItems: AnyBatchMutationItem[] = updates.map((update) => ({
+        entity: 'tasks',
+        id: update.id,
+        op: 'upsert',
+        updater: (prev, now) => {
           if (!prev) {
             throw new Error(`Task ${update.id} missing during sort`);
           }
           return { ...prev, sortOrder: update.sortOrder, updatedAt: now };
-        });
-      }
+        },
+      }));
+      void mutateLocalBatch(batchItems);
     },
     [allTasksByColumn],
   );
@@ -661,19 +761,48 @@ export function KanbanBoard() {
   );
 
   const resolveColumnIdFromOver = useCallback(
-    (overId: string): TaskColumnId | null => {
+    (overId: string, draft?: Record<TaskColumnId, Task[]> | null): TaskColumnId | null => {
       if (isColumnId(overId)) return overId;
+      if (draft) {
+        for (const col of BOARD_COLUMNS) {
+          if (draft[col.id].some((task) => task.id === overId)) {
+            return col.id;
+          }
+        }
+      }
       const overTask = taskMap.get(overId);
       return overTask ? overTask.columnId : null;
     },
     [taskMap],
   );
 
-  const handleDragStart = useCallback((event: DragStartEvent) => {
-    const id = String(event.active.id);
-    setActiveDragId(id);
-    setFocusedTaskId(id);
-  }, []);
+  const handleDragStart = useCallback(
+    (event: DragStartEvent) => {
+      const id = String(event.active.id);
+      const task = taskMap.get(id);
+      if (dropTimerRef.current) {
+        clearTimeout(dropTimerRef.current);
+        dropTimerRef.current = null;
+      }
+      if (draftFallbackTimerRef.current) {
+        clearTimeout(draftFallbackTimerRef.current);
+        draftFallbackTimerRef.current = null;
+      }
+      pendingCommitRef.current = null;
+      setIsDropping(false);
+      setActiveDragId(id);
+      setFocusedTaskId(id);
+      setOverColumnId(task ? task.columnId : null);
+      dragOriginColumnRef.current = task ? task.columnId : null;
+      setOverlayWidth(event.active.rect.current.initial?.width ?? null);
+      setDragDraft({
+        todo: allTasksByColumn.todo.slice(),
+        in_progress: allTasksByColumn.in_progress.slice(),
+        done: allTasksByColumn.done.slice(),
+      });
+    },
+    [taskMap, allTasksByColumn],
+  );
 
   const handleDragOver = useCallback(
     (event: DragOverEvent) => {
@@ -682,9 +811,20 @@ export function KanbanBoard() {
         setOverColumnId(null);
         return;
       }
-      setOverColumnId(resolveColumnIdFromOver(String(over.id)));
+      const activeId = String(event.active.id);
+      const overId = String(over.id);
+      const targetColumn = resolveColumnIdFromOver(overId, dragDraft);
+      setOverColumnId(targetColumn);
+      if (!targetColumn) return;
+
+      setDragDraft((prev) => {
+        if (!prev) return prev;
+        const resolved = resolveColumnIdFromOver(overId, prev);
+        if (!resolved) return prev;
+        return applyDragMove(prev, activeId, overId, resolved);
+      });
     },
-    [resolveColumnIdFromOver],
+    [resolveColumnIdFromOver, dragDraft],
   );
 
   const handleDragEnd = useCallback(
@@ -692,52 +832,76 @@ export function KanbanBoard() {
       const { active, over } = event;
       setActiveDragId(null);
       setOverColumnId(null);
+      setIsDropping(true);
+
+      if (dropTimerRef.current) clearTimeout(dropTimerRef.current);
+      dropTimerRef.current = setTimeout(() => {
+        setIsDropping(false);
+        setOverlayWidth(null);
+        dropTimerRef.current = null;
+      }, 220);
+
+      const originColumn = dragOriginColumnRef.current;
+      dragOriginColumnRef.current = null;
 
       if (!over) {
+        pendingCommitRef.current = null;
+        setDragDraft(null);
         invalidateRevealGridCache();
         return;
       }
+
       const movedId = String(active.id);
       const overId = String(over.id);
       const movedTask = taskMap.get(movedId);
       if (!movedTask) {
+        pendingCommitRef.current = null;
+        setDragDraft(null);
         invalidateRevealGridCache();
         return;
       }
 
-      const targetColumn = resolveColumnIdFromOver(overId);
+      const baseDraft = dragDraft ?? allTasksByColumn;
+      const targetColumn = resolveColumnIdFromOver(overId, baseDraft);
       if (!targetColumn) {
+        pendingCommitRef.current = null;
+        setDragDraft(null);
         invalidateRevealGridCache();
         return;
       }
 
-      const targetColTasks = allTasksByColumn[targetColumn];
-      let insertIndex = targetColTasks.length;
-
-      if (!isColumnId(overId)) {
-        const idx = targetColTasks.findIndex((item) => item.id === overId);
-        if (idx >= 0) {
-          insertIndex = idx;
-        }
+      const finalDraft = applyDragMove(baseDraft, movedId, overId, targetColumn);
+      if (finalDraft !== baseDraft) {
+        setDragDraft(finalDraft);
       }
 
-      if (movedTask.columnId === targetColumn && movedId === overId) {
-        invalidateRevealGridCache();
-        return;
-      }
-
+      const targetColTasks = finalDraft[targetColumn];
+      const insertIndex = Math.max(
+        0,
+        targetColTasks.findIndex((item) => item.id === movedId),
+      );
       const updates = computeColumnInsertUpdates(
         targetColTasks,
         movedId,
         insertIndex,
       );
-      const columnChanged = movedTask.columnId !== targetColumn;
+      const columnChanged =
+        originColumn !== null
+          ? originColumn !== targetColumn
+          : movedTask.columnId !== targetColumn;
       const shouldSync =
         columnChanged && movedTask.dueAt !== null && movedTask.syncToCalendar;
 
-      let latestMoved: Task = movedTask;
-      for (const update of updates) {
-        const saved = await mutateLocal('tasks', update.id, (prev, now) => {
+      pendingCommitRef.current = {
+        targetColumn,
+        sortOrders: new Map(updates.map((u) => [u.id, u.sortOrder])),
+      };
+
+      const batchItems: AnyBatchMutationItem[] = updates.map((update) => ({
+        entity: 'tasks',
+        id: update.id,
+        op: 'upsert',
+        updater: (prev, now) => {
           if (!prev) {
             throw new Error(`Task ${update.id} missing during drop`);
           }
@@ -761,11 +925,22 @@ export function KanbanBoard() {
             sortOrder: update.sortOrder,
             updatedAt: now,
           };
-        });
-        if (update.id === movedId) {
-          latestMoved = saved;
-        }
+        },
+      }));
+
+      const savedList = (await mutateLocalBatch(batchItems)) as Task[];
+      const latestMoved =
+        savedList.find((item) => item.id === movedId) ?? movedTask;
+
+      // Fallback clear so dragDraft can never stay stuck if live query already settled.
+      if (draftFallbackTimerRef.current) {
+        clearTimeout(draftFallbackTimerRef.current);
       }
+      draftFallbackTimerRef.current = setTimeout(() => {
+        pendingCommitRef.current = null;
+        setDragDraft(null);
+        draftFallbackTimerRef.current = null;
+      }, 150);
 
       if (columnChanged && targetColumn === 'done') {
         workspaceBus.emit('task:completed', {
@@ -786,7 +961,7 @@ export function KanbanBoard() {
         }
       }
     },
-    [taskMap, resolveColumnIdFromOver, allTasksByColumn],
+    [taskMap, dragDraft, allTasksByColumn, resolveColumnIdFromOver],
   );
 
   const canvasMenuEntries: ContextMenuEntry[] = useMemo(
@@ -848,7 +1023,7 @@ export function KanbanBoard() {
       entries={canvasMenuEntries}
       className="min-h-[calc(100dvh-var(--utility-height)-var(--ledge-height)-24px)]"
     >
-      <div className="mx-auto w-full max-w-[1200px] space-y-4">
+      <div className="mx-auto w-full max-w-[1040px] space-y-4">
         {/* Header Row */}
         <header className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-baseline gap-3">
@@ -942,14 +1117,19 @@ export function KanbanBoard() {
           onDragOver={handleDragOver}
           onDragEnd={(event) => void handleDragEnd(event)}
           onDragCancel={() => {
+            pendingCommitRef.current = null;
+            dragOriginColumnRef.current = null;
+            setDragDraft(null);
             setActiveDragId(null);
             setOverColumnId(null);
+            setOverlayWidth(null);
             invalidateRevealGridCache();
           }}
         >
           <div
             data-lenis-prevent
             data-board-sorting={activeDragId ? 'true' : undefined}
+            data-board-dropping={isDropping ? 'true' : undefined}
             className="flex snap-x snap-mandatory gap-4 overflow-x-auto pb-2 lg:grid lg:grid-cols-3 lg:overflow-x-visible"
           >
             {BOARD_COLUMNS.map((col) => (
@@ -959,6 +1139,7 @@ export function KanbanBoard() {
                 label={col.label}
                 tasks={tasksByColumn[col.id]}
                 isDropTarget={overColumnId === col.id && activeDragId !== null}
+                isBoardDragging={activeDragId !== null}
                 isQuickAddOpen={quickAddColumn === col.id}
                 focusedTaskId={focusedTaskId}
                 pulsingTaskId={pulsingTaskId}
@@ -984,7 +1165,9 @@ export function KanbanBoard() {
           </div>
 
           <DragOverlay dropAnimation={KANBAN_DROP_ANIMATION}>
-            {activeDragTask ? <TaskCardOverlay task={activeDragTask} /> : null}
+            {activeDragTask ? (
+              <TaskCardOverlay task={activeDragTask} width={overlayWidth} />
+            ) : null}
           </DragOverlay>
         </DndContext>
       </div>

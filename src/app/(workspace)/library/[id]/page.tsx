@@ -1,8 +1,8 @@
 import { Suspense } from 'react';
-import { ReaderView } from '@/components/library/ReaderView';
+import { BookIndexView } from '@/components/library/BookIndexView';
 import { RoomCanvas } from '@/components/shell/RoomCanvas';
 
-export default async function ReaderPage({
+export default async function BookIndexPage({
   params,
 }: {
   params: Promise<{ id: string }>;
@@ -12,7 +12,7 @@ export default async function ReaderPage({
   return (
     <RoomCanvas>
       <Suspense fallback={null}>
-        <ReaderView documentId={id} />
+        <BookIndexView documentId={id} />
       </Suspense>
     </RoomCanvas>
   );

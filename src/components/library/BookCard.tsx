@@ -7,12 +7,16 @@ import {
   Bookmark,
   BookOpen,
   Download,
+  List,
   Pencil,
+  RefreshCw,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import { AppContextMenu, type ContextMenuEntry } from '@/components/ui/ContextMenu';
-import { formatWordCount, getCoverColors } from '@/lib/import/sanitize';
+import { isEligibleAo3Url } from '@/lib/import/chapter-sync';
+import { formatWordCount } from '@/lib/import/sanitize';
+import { resolveCoverStyle } from '@/lib/library/cover-utils';
 import type { LibraryItem } from '@/lib/types';
 
 export interface BookCardProps {
@@ -21,6 +25,7 @@ export interface BookCardProps {
   onEdit: (doc: LibraryItem) => void;
   onExport: (doc: LibraryItem) => void;
   onDelete: (doc: LibraryItem) => void;
+  onCheckUpdates?: (doc: LibraryItem) => void;
 }
 
 function getSourceLabel(sourceType: LibraryItem['sourceType']): string {
@@ -54,22 +59,31 @@ export function formatShortProgress(doc: LibraryItem): string {
 export function buildBookMenuEntries(
   doc: LibraryItem,
   handlers: {
-    onOpen: () => void;
+    onOpenIndex: () => void;
+    onContinueReading: () => void;
     onToggleBookmark: () => void;
     onEdit: () => void;
     onTidy: () => void;
+    onCheckUpdates?: () => void;
     onExport: () => void;
     onDelete: () => void;
   },
 ): ContextMenuEntry[] {
-  return [
+  const entries: ContextMenuEntry[] = [
     {
       kind: 'item',
-      id: 'open',
-      label: 'Open reader',
-      icon: BookOpen,
+      id: 'open-index',
+      label: 'Open book index',
+      icon: List,
       shortcut: '↵',
-      onSelect: handlers.onOpen,
+      onSelect: handlers.onOpenIndex,
+    },
+    {
+      kind: 'item',
+      id: 'continue-reading',
+      label: 'Continue reading',
+      icon: BookOpen,
+      onSelect: handlers.onContinueReading,
     },
     {
       kind: 'item',
@@ -94,6 +108,19 @@ export function buildBookMenuEntries(
       icon: Sparkles,
       onSelect: handlers.onTidy,
     },
+  ];
+
+  if (handlers.onCheckUpdates && isEligibleAo3Url(doc.sourceUrl)) {
+    entries.push({
+      kind: 'item',
+      id: 'check-updates',
+      label: 'Check for new chapters',
+      icon: RefreshCw,
+      onSelect: handlers.onCheckUpdates,
+    });
+  }
+
+  entries.push(
     {
       kind: 'item',
       id: 'export',
@@ -111,7 +138,9 @@ export function buildBookMenuEntries(
       shortcut: 'Del',
       onSelect: handlers.onDelete,
     },
-  ];
+  );
+
+  return entries;
 }
 
 export function BookCard({
@@ -120,17 +149,20 @@ export function BookCard({
   onEdit,
   onExport,
   onDelete,
+  onCheckUpdates,
 }: BookCardProps) {
   const router = useRouter();
-  const colors = getCoverColors(doc.coverAccent);
+  const cover = resolveCoverStyle(doc.coverAccent);
   const pct = Math.round(Math.max(0, Math.min(1, doc.scrollProgress)) * 100);
   const ribbonActive = doc.isBookmarked || (doc.scrollProgress > 0 && doc.scrollProgress < 1);
 
   const menuEntries = buildBookMenuEntries(doc, {
-    onOpen: () => router.push(`/library/${doc.id}`),
+    onOpenIndex: () => router.push(`/library/${doc.id}`),
+    onContinueReading: () => router.push(`/library/${doc.id}/read`),
     onToggleBookmark: () => onToggleBookmark(doc),
     onEdit: () => onEdit(doc),
-    onTidy: () => router.push(`/library/${doc.id}?tidy=1`),
+    onTidy: () => router.push(`/library/${doc.id}/read?tidy=1`),
+    onCheckUpdates: onCheckUpdates ? () => onCheckUpdates(doc) : undefined,
     onExport: () => onExport(doc),
     onDelete: () => onDelete(doc),
   });
@@ -147,16 +179,17 @@ export function BookCard({
           data-reveal-card
           style={
             {
-              backgroundColor: colors.body,
+              backgroundColor: cover.body,
+              borderColor: cover.id === 'custom' ? cover.rim : 'rgba(255,255,255,0.09)',
               '--reveal-radius': '3px 7px 7px 3px',
             } as CSSProperties
           }
-          className="reveal-card group relative flex h-[228px] w-full max-w-[224px] flex-col overflow-hidden rounded-r-[7px] rounded-l-[3px] border border-[rgba(255,255,255,0.09)] shadow-[0_8px_18px_rgba(0,0,0,0.62)] transition-[transform,border-color,box-shadow] duration-[180ms] ease-[var(--ease-settle)] hover:-translate-y-[3px] hover:border-[var(--border-warm)] hover:shadow-[0_14px_26px_rgba(0,0,0,0.72)] active:scale-[0.97] active:duration-[120ms]"
+          className="reveal-card group relative flex h-[228px] w-full max-w-[224px] flex-col overflow-hidden rounded-r-[7px] rounded-l-[3px] border shadow-[0_8px_18px_rgba(0,0,0,0.62)] transition-[transform,border-color,box-shadow] duration-[180ms] ease-[var(--ease-settle)] hover:-translate-y-[3px] hover:border-[var(--border-warm)] hover:shadow-[0_14px_26px_rgba(0,0,0,0.72)] active:scale-[0.97] active:duration-[120ms]"
         >
         {/* Left 14px cloth spine + 1px highlight crease */}
         <span
           aria-hidden="true"
-          style={{ backgroundColor: colors.spine }}
+          style={{ backgroundColor: cover.spine }}
           className="pointer-events-none absolute inset-y-0 left-0 w-[14px] border-r border-[rgba(255,255,255,0.10)]"
         />
 
@@ -185,21 +218,31 @@ export function BookCard({
           <div className="pt-3">
             <h3
               title={doc.title}
-              className="line-clamp-3 font-serif text-[17px] leading-[1.28] font-medium tracking-[-0.01em] text-[var(--ink-primary)]"
+              style={{ color: cover.inkPrimary }}
+              className="line-clamp-3 font-serif text-[17px] leading-[1.28] font-medium tracking-[-0.01em]"
             >
               {doc.title}
             </h3>
-            <p className="mt-1.5 truncate text-[12px] leading-[1.35] text-[rgba(244,239,230,0.78)]">
+            <p
+              style={{ color: cover.inkSecondary }}
+              className="mt-1.5 truncate text-[12px] leading-[1.35]"
+            >
               {doc.author || getSourceLabel(doc.sourceType)}
             </p>
           </div>
 
           <div className="space-y-1.5">
-            <div className="tnum flex items-center justify-between gap-1 font-mono text-[11px] leading-[1.2] text-[rgba(244,239,230,0.76)]">
+            <div
+              style={{ color: cover.inkSecondary }}
+              className="tnum flex items-center justify-between gap-1 font-mono text-[11px] leading-[1.2]"
+            >
               <span className="truncate">{formatShortProgress(doc)}</span>
             </div>
             {doc.chapterCount > 1 ? (
-              <p className="tnum truncate font-mono text-[10.5px] text-[rgba(244,239,230,0.62)]">
+              <p
+                style={{ color: cover.inkMuted }}
+                className="tnum truncate font-mono text-[10.5px]"
+              >
                 {formatWordCount(doc.wordCount)}
               </p>
             ) : null}

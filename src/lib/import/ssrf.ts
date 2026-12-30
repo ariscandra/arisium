@@ -236,6 +236,30 @@ export interface SafeFetchResult {
   finalUrl: string;
   status: number;
   contentType: string;
+  retryAfterSeconds?: number;
+}
+
+const MAX_RETRY_AFTER_SECONDS = 86_400;
+
+export function parseRetryAfterHeader(
+  headerValue: string | null | undefined,
+  nowMs = Date.now(),
+): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return undefined;
+
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number.parseInt(trimmed, 10);
+    if (!Number.isFinite(seconds) || seconds <= 0) return undefined;
+    return Math.min(MAX_RETRY_AFTER_SECONDS, seconds);
+  }
+
+  const parsedDate = Date.parse(trimmed);
+  if (!Number.isFinite(parsedDate)) return undefined;
+  const deltaSeconds = Math.ceil((parsedDate - nowMs) / 1000);
+  if (deltaSeconds <= 0) return undefined;
+  return Math.min(MAX_RETRY_AFTER_SECONDS, deltaSeconds);
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -361,11 +385,16 @@ export async function safeFetchHtml(
       isRetryableStatus(response.status)
     ) {
       await response.body?.cancel().catch(() => {});
+      const retryAfterSeconds =
+        response.status === 429
+          ? parseRetryAfterHeader(response.headers.get('retry-after'))
+          : undefined;
       return {
         html: '',
         finalUrl: currentUrl,
         status: response.status,
         contentType: response.headers.get('content-type') ?? '',
+        ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
       };
     }
 

@@ -1,5 +1,11 @@
 import { z } from 'zod';
 import { db } from '@/lib/db/dexie';
+import {
+  extractBookIdFromPath,
+  isBookIndexRoute,
+  isNotesStudioRoute,
+  isReaderRoute,
+} from '@/lib/library/route-predicates';
 import { getMochiSnapshot, getRecentActions } from '@/lib/mochi/events';
 import type { DocumentChapter, LibraryItem, Note, Task } from '@/lib/types';
 
@@ -7,12 +13,14 @@ export const MAX_LIVE_CONTEXT_CHARS = 12_000;
 export const MAX_SELECTED_TEXT_CHARS = 1_500;
 export const MAX_NOTE_FULL_CHARS = 6_000;
 export const MAX_CHAPTER_EXCERPT_CHARS = 4_000;
+export const MAX_BOOK_SUMMARY_CHARS = 1_000;
 export const MAX_UPCOMING_TASKS = 8;
 export const MAX_RECENT_ACTIONS = 5;
 
 export const mochiPageKindSchema = z.enum([
   'desk',
   'library',
+  'book_index',
   'reader',
   'notes',
   'note_editor',
@@ -34,12 +42,13 @@ export const mochiLiveContextSchema = z.object({
   }),
   activeItem: z
     .object({
-      type: z.enum(['note', 'library_chapter']),
+      type: z.enum(['note', 'library_chapter', 'library_book']),
       id: z.string().min(1).max(128),
       title: z.string().max(300),
       kindOrAuthor: z.string().max(200).optional(),
       tags: z.array(z.string().max(64)).max(16),
       wordCount: z.number().int().nonnegative(),
+      chapterCount: z.number().int().min(1).optional(),
       chapterMeta: z
         .object({
           index: z.number().int().nonnegative(),
@@ -80,10 +89,12 @@ export type MochiLiveContext = z.infer<typeof mochiLiveContextSchema>;
 export function inferPageKind(pathname: string): MochiPageKind {
   const clean = pathname.split('?')[0] || '/';
   if (clean === '/') return 'desk';
-  if (clean === '/library') return 'library';
+  if (clean === '/library' || clean === '/library/') return 'library';
+  if (isReaderRoute(clean)) return 'reader';
+  if (isBookIndexRoute(clean)) return 'book_index';
   if (clean.startsWith('/library/')) return 'reader';
-  if (clean === '/notes') return 'notes';
-  if (clean.startsWith('/notes/')) return 'note_editor';
+  if (clean === '/notes' || clean === '/notes/') return 'notes';
+  if (isNotesStudioRoute(clean)) return 'note_editor';
   if (clean.startsWith('/board')) return 'board';
   if (clean.startsWith('/settings')) return 'settings';
   return 'desk';
@@ -94,6 +105,9 @@ export function extractRouteEntityId(
   prefix: '/notes/' | '/library/',
 ): string | null {
   const clean = pathname.split('?')[0] || '';
+  if (prefix === '/library/') {
+    return extractBookIdFromPath(clean);
+  }
   if (!clean.startsWith(prefix)) return null;
   const rest = clean.slice(prefix.length).split('/')[0]?.trim() ?? '';
   return rest.length > 0 ? decodeURIComponent(rest) : null;
@@ -187,10 +201,11 @@ export interface BuildMochiLiveContextParams {
     Note,
     'id' | 'title' | 'kind' | 'tags' | 'wordCount' | 'contentMarkdown'
   > | null;
-  activeDocument?: Pick<
+  activeDocument?: (Pick<
     LibraryItem,
     'id' | 'title' | 'author' | 'tags' | 'chapterCount' | 'scrollProgress'
-  > | null;
+  > &
+    Partial<Pick<LibraryItem, 'summary' | 'wordCount'>>) | null;
   activeChapter?: Pick<
     DocumentChapter,
     'id' | 'chapterIndex' | 'title' | 'wordCount' | 'contentMarkdown'
@@ -247,6 +262,24 @@ export function buildMochiLiveContext(
       wordCount: Math.max(0, Math.round(params.activeNote.wordCount)),
       selectedText: cleanSelected || undefined,
       contentExcerpt: excerpt,
+      isTruncated,
+    };
+  } else if (pageKind === 'book_index' && params.activeDocument) {
+    const summaryText = (params.activeDocument.summary ?? '').trim();
+    const isTruncated = summaryText.length > MAX_BOOK_SUMMARY_CHARS;
+    const contentExcerpt = isTruncated
+      ? `${summaryText.slice(0, MAX_BOOK_SUMMARY_CHARS - 6).trimEnd()} [...]`
+      : summaryText;
+    activeItem = {
+      type: 'library_book',
+      id: params.activeDocument.id,
+      title: (params.activeDocument.title || 'Untitled book').slice(0, 300),
+      kindOrAuthor: params.activeDocument.author?.slice(0, 200) || undefined,
+      tags: params.activeDocument.tags.slice(0, 16).map((t) => t.slice(0, 64)),
+      wordCount: Math.max(0, Math.round(params.activeDocument.wordCount ?? 0)),
+      chapterCount: Math.max(1, params.activeDocument.chapterCount),
+      selectedText: cleanSelected || undefined,
+      contentExcerpt,
       isTruncated,
     };
   } else if (pageKind === 'reader' && params.activeDocument && params.activeChapter) {
@@ -459,8 +492,16 @@ export async function collectMochiLiveContext(
         activeNote = found;
       }
     }
+  } else if (pageKind === 'book_index') {
+    const docId = extractBookIdFromPath(params.activeRoute.split('?')[0] || '');
+    if (docId) {
+      const foundDoc = await db.documents.get(docId);
+      if (foundDoc && foundDoc.deletedAt === null) {
+        activeDocument = foundDoc;
+      }
+    }
   } else if (pageKind === 'reader') {
-    const docId = extractRouteEntityId(params.activeRoute, '/library/');
+    const docId = extractBookIdFromPath(params.activeRoute.split('?')[0] || '');
     if (docId) {
       const foundDoc = await db.documents.get(docId);
       if (foundDoc && foundDoc.deletedAt === null) {
@@ -565,6 +606,8 @@ export function serializeContextToXml(ctx: MochiLiveContext): string {
         `chapter="${item.chapterMeta.index + 1}/${item.chapterMeta.total}"`,
         `chapter_title="${escapeXmlAttr(item.chapterMeta.chapterTitle)}"`,
       );
+    } else if (item.chapterCount) {
+      attrs.push(`chapters="${item.chapterCount}"`);
     }
 
     lines.push(`  <${tagName} ${attrs.join(' ')}>`);

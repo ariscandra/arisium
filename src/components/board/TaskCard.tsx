@@ -28,6 +28,7 @@ export interface TaskCardProps {
   isFocused: boolean;
   isPulsing: boolean;
   isOverlay?: boolean;
+  isBoardDragging?: boolean;
   onFocus: (taskId: string) => void;
   onOpenDetails: (task: Task, focusDueDate?: boolean) => void;
   onMoveTo: (task: Task, targetColumn: TaskColumnId) => void;
@@ -230,11 +231,20 @@ function TaskCardBody({
   );
 }
 
-export function TaskCardOverlay({ task }: { task: Task }) {
+export function TaskCardOverlay({
+  task,
+  width,
+}: {
+  task: Task;
+  width?: number | null;
+}) {
   return (
     <div
       data-column-tone={task.columnId}
-      className="kanban-card kanban-card-overlay pointer-events-none w-[280px] select-none sm:w-[300px]"
+      style={width ? { width: `${Math.round(width)}px` } : undefined}
+      className={`kanban-card kanban-card-overlay pointer-events-none select-none ${
+        width ? '' : 'w-[280px] sm:w-[300px]'
+      }`}
     >
       <TaskCardBody
         task={task}
@@ -252,6 +262,7 @@ export function TaskCard({
   task,
   isFocused,
   isPulsing,
+  isBoardDragging = false,
   onFocus,
   onOpenDetails,
   onMoveTo,
@@ -274,7 +285,7 @@ export function TaskCard({
       columnId: task.columnId,
     },
     transition: {
-      duration: 460,
+      duration: 200,
       easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
     },
   });
@@ -390,7 +401,9 @@ export function TaskCard({
         data-reveal-dragging={isDragging ? 'true' : undefined}
         aria-label={task.title}
         onFocus={() => onFocus(task.id)}
-        onMouseEnter={() => onFocus(task.id)}
+        onMouseEnter={() => {
+          if (!isBoardDragging) onFocus(task.id);
+        }}
         onClick={() => {
           onFocus(task.id);
           onOpenDetails(task, false);

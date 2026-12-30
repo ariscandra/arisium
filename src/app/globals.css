@@ -349,7 +349,6 @@ body {
 .kanban-card {
   cursor: grab;
   transition:
-    --card-tone 460ms var(--ease-glide),
     border-color 140ms ease,
     box-shadow 140ms ease;
 }
@@ -358,7 +357,7 @@ body {
   border-color: color-mix(in srgb, var(--card-tone) 24%, var(--border-subtle));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--card-tone) 10%, transparent);
   transition:
-    --card-tone 460ms var(--ease-glide),
+    --card-tone 220ms var(--ease-glide),
     border-color 140ms ease,
     box-shadow 140ms ease,
     background-color 140ms ease;
@@ -386,7 +385,8 @@ body {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  [data-board-sorting="true"] .kanban-card:not(.kanban-card-overlay) {
+  [data-board-sorting="true"] .kanban-card:not(.kanban-card-overlay),
+  [data-board-dropping="true"] .kanban-card:not(.kanban-card-overlay) {
     animation: none;
   }
 
@@ -546,7 +546,7 @@ body {
 @keyframes room-settle-in {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
@@ -587,6 +587,7 @@ body {
   content: "";
   position: absolute;
   inset: 0 0 auto 0;
+  z-index: 0;
   height: calc(var(--px) * 6);
   pointer-events: none;
   border-top: calc(var(--px) * 6) solid transparent;
@@ -596,19 +597,35 @@ body {
   image-rendering: pixelated;
 }
 
-.mochi-host {
+.top-utility-strip {
+  view-transition-name: top-utility-strip;
+}
+
+.mochi-overlay-layer {
   view-transition-name: mochi-host;
 }
 
-/* React 19.3 <ViewTransition> room crossfade (110ms exit / 240ms settle enter) */
+/* Zen Focus Reading Mode (P17-1) */
+.desk-ledge,
+.mochi-overlay-layer {
+  transition: opacity 180ms ease-out;
+}
+
+[data-reader-zen="true"] .desk-ledge,
+[data-reader-zen="true"] .mochi-overlay-layer {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* React 19.3 <ViewTransition> room crossfade (60ms exit / 150ms snappy enter) */
 ::view-transition-old(.room-exit),
 ::view-transition-old(room-canvas) {
-  animation: room-fade-out 110ms var(--ease-out-snappy) both;
+  animation: room-fade-out 60ms ease-out both;
 }
 
 ::view-transition-new(.room-enter),
 ::view-transition-new(room-canvas) {
-  animation: room-settle-in 240ms var(--ease-settle) both;
+  animation: room-settle-in 150ms var(--ease-out-snappy) both;
 }
 
 /* Shared cloth-spine book handoff (/library -> /library/[id]) */
@@ -624,14 +641,25 @@ body {
   object-fit: cover;
 }
 
-/* Keep persistent obsidian pixel DeskLedge and Mochi pinned and uninterrupted */
-::view-transition-group(desk-ledge),
+/* Keep persistent DeskLedge, Mochi overlay, and TopUtilityStrip pinned without double-ghosting */
 ::view-transition-old(desk-ledge),
-::view-transition-new(desk-ledge),
-::view-transition-group(mochi-host),
 ::view-transition-old(mochi-host),
-::view-transition-new(mochi-host) {
+::view-transition-old(top-utility-strip) {
+  display: none;
+}
+
+::view-transition-group(desk-ledge),
+::view-transition-group(mochi-host),
+::view-transition-group(top-utility-strip) {
   animation: none;
+  overflow: visible;
+}
+
+::view-transition-new(desk-ledge),
+::view-transition-new(mochi-host),
+::view-transition-new(top-utility-strip) {
+  animation: none;
+  mix-blend-mode: normal;
 }
 
 .room-ambient-backdrop {
@@ -680,6 +708,11 @@ body {
 
   .glide-pill {
     transition: opacity 80ms ease !important;
+  }
+
+  .desk-ledge,
+  .mochi-overlay-layer {
+    transition: none !important;
   }
 
   .pixel-prop-anim {

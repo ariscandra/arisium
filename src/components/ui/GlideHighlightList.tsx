@@ -34,6 +34,58 @@ function isReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
+export function measureUnscaledRect(
+  container: HTMLElement,
+  item: HTMLElement,
+): { x: number; y: number; w: number; h: number } | null {
+  const w = Math.round(item.offsetWidth);
+  const h = Math.round(item.offsetHeight);
+  if (w === 0 && h === 0) return null;
+
+  // Walk offsetParent chain to stay immune to ancestor CSS transform scaling (e.g. .popover popover-in).
+  let ox = 0;
+  let oy = 0;
+  let node: HTMLElement | null = item;
+  let reachedContainer = false;
+
+  while (node) {
+    if (node === container) {
+      reachedContainer = true;
+      break;
+    }
+    ox += node.offsetLeft;
+    oy += node.offsetTop;
+    if (node !== item) {
+      ox -= node.scrollLeft;
+      oy -= node.scrollTop;
+    }
+    const parent: Element | null = node.offsetParent;
+    if (!(parent instanceof HTMLElement)) break;
+    if (parent !== container) {
+      ox += parent.clientLeft;
+      oy += parent.clientTop;
+    }
+    node = parent;
+  }
+
+  if (reachedContainer) {
+    return { x: Math.round(ox), y: Math.round(oy), w, h };
+  }
+
+  const containerRect = container.getBoundingClientRect();
+  const itemRect = item.getBoundingClientRect();
+  const scaleX = container.offsetWidth > 0 ? containerRect.width / container.offsetWidth : 1;
+  const scaleY = container.offsetHeight > 0 ? containerRect.height / container.offsetHeight : 1;
+  const sx = Number.isFinite(scaleX) && scaleX > 0 ? scaleX : 1;
+  const sy = Number.isFinite(scaleY) && scaleY > 0 ? scaleY : 1;
+  return {
+    x: Math.round((itemRect.left - containerRect.left) / sx + container.scrollLeft),
+    y: Math.round((itemRect.top - containerRect.top) / sy + container.scrollTop),
+    w: Math.round(itemRect.width / sx),
+    h: Math.round(itemRect.height / sy),
+  };
+}
+
 export function useGlideHighlight(
   containerRef: RefObject<HTMLElement | null>,
   pillRef: RefObject<HTMLSpanElement | null>,
@@ -47,6 +99,7 @@ export function useGlideHighlight(
 
   const isVisibleRef = useRef(false);
   const currentTargetRef = useRef<HTMLElement | null>(null);
+  const lastGeomRef = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
   const lastPointerRef = useRef<{ x: number; y: number }>({ x: -1, y: -1 });
   const keyboardDrivenRef = useRef(false);
 
@@ -55,7 +108,11 @@ export function useGlideHighlight(
     const pill = pillRef.current;
     if (!container || !pill) return;
 
-    const movePillTo = (item: HTMLElement | null, instant?: boolean) => {
+    const movePillTo = (
+      item: HTMLElement | null,
+      instant?: boolean,
+      precomputed?: { x: number; y: number; w: number; h: number } | null,
+    ) => {
       if (!item || !container.contains(item)) {
         if (restOnActive) {
           const activeItem = container.querySelector<HTMLElement>(ACTIVE_SELECTOR);
@@ -65,19 +122,16 @@ export function useGlideHighlight(
           }
         }
         currentTargetRef.current = null;
+        lastGeomRef.current = null;
         pill.style.opacity = '0';
         isVisibleRef.current = false;
         return;
       }
 
-      const containerRect = container.getBoundingClientRect();
-      const itemRect = item.getBoundingClientRect();
-      if (itemRect.width === 0 && itemRect.height === 0) return;
+      const geom = precomputed ?? measureUnscaledRect(container, item);
+      if (!geom) return;
 
-      const x = Math.round(itemRect.left - containerRect.left + container.scrollLeft);
-      const y = Math.round(itemRect.top - containerRect.top + container.scrollTop);
-      const w = Math.round(itemRect.width);
-      const h = Math.round(itemRect.height);
+      const { x, y, w, h } = geom;
       const isDanger = item.dataset.glideDanger === 'true';
 
       const shouldSnap = instant || !isVisibleRef.current || isReducedMotion();
@@ -108,6 +162,7 @@ export function useGlideHighlight(
 
       isVisibleRef.current = true;
       currentTargetRef.current = item;
+      lastGeomRef.current = geom;
     };
 
     const findSelectedItem = (): HTMLElement | null => {
@@ -153,8 +208,17 @@ export function useGlideHighlight(
       if (!item || item.hasAttribute('disabled') || item.getAttribute('aria-disabled') === 'true') {
         return;
       }
-      if (item !== currentTargetRef.current || !isVisibleRef.current) {
-        movePillTo(item);
+      const nextGeom = measureUnscaledRect(container, item);
+      if (!nextGeom) return;
+      const prevGeom = lastGeomRef.current;
+      const geomChanged =
+        !prevGeom ||
+        prevGeom.x !== nextGeom.x ||
+        prevGeom.y !== nextGeom.y ||
+        prevGeom.w !== nextGeom.w ||
+        prevGeom.h !== nextGeom.h;
+      if (item !== currentTargetRef.current || !isVisibleRef.current || geomChanged) {
+        movePillTo(item, undefined, nextGeom);
       }
     };
 
@@ -165,6 +229,7 @@ export function useGlideHighlight(
         return;
       }
       currentTargetRef.current = null;
+      lastGeomRef.current = null;
       pill.style.opacity = '0';
       isVisibleRef.current = false;
     };

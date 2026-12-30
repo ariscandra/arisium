@@ -405,7 +405,7 @@ export function DeskSearchBar() {
     <TooltipGroup>
       <div
         ref={containerRef}
-        className={`relative mx-auto w-full max-w-[680px] ${
+        className={`relative mx-auto w-full max-w-[640px] ${
           engineMenuOpen || dropdownOpen ? 'z-[var(--z-popover)]' : 'z-[15]'
         }`}
       >
@@ -582,7 +582,7 @@ export function DeskSearchBar() {
           role="listbox"
           aria-label="Search suggestions"
           data-lenis-prevent
-          className="desk-search-dropdown popover absolute top-[calc(100%+6px)] right-0 left-0 z-[var(--z-popover)] max-h-[min(360px,52vh)] overflow-y-auto rounded-[9px] border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] p-1.5 shadow-[0_18px_40px_rgba(0,0,0,0.78)] backdrop-blur-xl"
+          className="desk-search-dropdown popover absolute top-[calc(100%+6px)] right-0 left-0 z-[var(--z-popover)] max-h-[min(360px,52vh)] overflow-x-hidden overflow-y-auto rounded-[9px] border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] p-1.5 shadow-[0_18px_40px_rgba(0,0,0,0.78)] backdrop-blur-xl"
         >
           <GlideHighlightList observeSelectionAttr="data-selected">
             {rows.map((row, index) => {

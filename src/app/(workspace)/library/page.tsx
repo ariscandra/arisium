@@ -12,6 +12,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
+  ArrowUp,
   Bookmark,
   Grid2x2,
   List,
@@ -35,7 +36,12 @@ import { AppTooltip, TooltipGroup } from '@/components/ui/Tooltip';
 import { db } from '@/lib/db/dexie';
 import { mutateLocal, restoreLocal, softDeleteLocal } from '@/lib/db/mutations';
 import { exportBookMarkdown, importFile, type ImportedBook } from '@/lib/import';
-import { formatWordCount, getCoverColors } from '@/lib/import/sanitize';
+import {
+  checkBookForUpdatesNow,
+  enqueueAutoChecksForLibrary,
+} from '@/lib/import/chapter-sync';
+import { formatWordCount } from '@/lib/import/sanitize';
+import { resolveCoverStyle } from '@/lib/library/cover-utils';
 import {
   formatShortcut,
   isEditableTarget,
@@ -96,7 +102,38 @@ function LibraryShelfContent() {
   });
   const [editingDoc, setEditingDoc] = useState<LibraryItem | null>(null);
   const [dragOverlay, setDragOverlay] = useState(false);
+  const [showBackToTop, setShowBackToTop] = useState(false);
   const dragDepthRef = useRef(0);
+  const autoCheckedVisitRef = useRef(false);
+
+  // Deep-scroll Back to top visibility
+  useEffect(() => {
+    const onScroll = () => {
+      setShowBackToTop(window.scrollY > 900);
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  const handleBackToTop = useCallback(() => {
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({
+      top: 0,
+      behavior: prefersReduced ? ('instant' as ScrollBehavior) : 'smooth',
+    });
+  }, []);
+
+  // Lazy AO3 chapter auto-check once per /library visit when online
+  useEffect(() => {
+    if (autoCheckedVisitRef.current || allDocs.length === 0) return;
+    autoCheckedVisitRef.current = true;
+    if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
+      enqueueAutoChecksForLibrary(allDocs);
+    }
+  }, [allDocs]);
 
   const openImporter = useCallback((tab: ImporterTab = 'file') => {
     setDroppedBook(null);
@@ -273,6 +310,26 @@ function LibraryShelfContent() {
     [undoToast],
   );
 
+  const handleCheckUpdates = useCallback(
+    async (doc: LibraryItem) => {
+      const result = await checkBookForUpdatesNow(doc.id);
+      toast({
+        message:
+          result.status === 'synced'
+            ? `"${doc.title}": ${result.message}`
+            : result.message,
+        tone:
+          result.status === 'synced'
+            ? 'success'
+            : result.status === 'error' || result.status === 'rate_limited'
+              ? 'warn'
+              : 'default',
+        durationMs: 5000,
+      });
+    },
+    [toast],
+  );
+
   const emptyCanvasMenu = useMemo<ContextMenuEntry[]>(
     () => [
       {
@@ -319,7 +376,7 @@ function LibraryShelfContent() {
       entries={emptyCanvasMenu}
       className="min-h-[calc(100dvh-160px)]"
     >
-      <div className="view-canvas mx-auto w-full max-w-[1200px] space-y-5">
+      <div className="view-canvas mx-auto w-full max-w-[1000px] space-y-5">
         {/* Header row */}
         <header className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-baseline gap-3">
@@ -530,7 +587,7 @@ function LibraryShelfContent() {
             </p>
           </div>
         ) : viewMode === 'grid' ? (
-          <RevealGrid className="grid grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-4">
+          <RevealGrid className="grid grid-cols-[repeat(auto-fill,minmax(172px,1fr))] gap-4">
             {filteredDocs.map((doc) => (
               <BookCard
                 key={doc.id}
@@ -539,6 +596,7 @@ function LibraryShelfContent() {
                 onEdit={(d) => setEditingDoc(d)}
                 onExport={(d) => void handleExport(d)}
                 onDelete={(d) => void handleDelete(d)}
+                onCheckUpdates={(d) => void handleCheckUpdates(d)}
               />
             ))}
           </RevealGrid>
@@ -564,7 +622,7 @@ function LibraryShelfContent() {
                 className="p-1"
               >
                 {filteredDocs.map((doc) => {
-                  const colors = getCoverColors(doc.coverAccent);
+                  const colors = resolveCoverStyle(doc.coverAccent);
                   return (
                     <Link
                       key={doc.id}
@@ -650,6 +708,20 @@ function LibraryShelfContent() {
             onClose={() => setEditingDoc(null)}
           />
         ) : null}
+
+        <button
+          type="button"
+          aria-label="Back to top"
+          title="Back to top"
+          aria-hidden={!showBackToTop}
+          tabIndex={showBackToTop ? 0 : -1}
+          onClick={handleBackToTop}
+          className={`fixed bottom-[calc(var(--ledge-height)+16px)] left-4 z-[var(--z-sticky)] inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] text-[var(--ink-secondary)] backdrop-blur-md transition-[opacity,color,border-color,transform] duration-150 hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)] active:scale-[0.97] ${
+            showBackToTop ? 'opacity-100' : 'pointer-events-none opacity-0'
+          }`}
+        >
+          <ArrowUp size={15} strokeWidth={1.75} aria-hidden="true" />
+        </button>
       </div>
     </AppContextMenu>
   );

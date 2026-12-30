@@ -5,12 +5,12 @@ import { importDocxBuffer } from '@/lib/import/docx';
 import { importEpubBuffer } from '@/lib/import/epub';
 import {
   buildMarkdownExport,
-  COVER_ACCENTS,
   countWords,
   htmlToMarkdown,
   normalizeText,
   type SanitizerInstance,
 } from '@/lib/import/sanitize';
+import { pickRandomCoverAccent } from '@/lib/library/cover-utils';
 import { isSafeHttpUrl } from '@/lib/sync/schemas';
 import type {
   DocumentChapter,
@@ -55,12 +55,22 @@ function stripExtension(name: string): string {
   return name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'Untitled import';
 }
 
-function pickAccent(seed: string): string {
-  let hash = 0;
-  for (let i = 0; i < seed.length; i += 1) {
-    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+function pickAccent(): string {
+  return pickRandomCoverAccent();
+}
+
+export async function getRecentCoverAccents(limit = 3): Promise<string[]> {
+  try {
+    const docs = await db.documents.toArray();
+    return docs
+      .filter((d) => d.deletedAt === null)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, limit)
+      .map((d) => d.coverAccent)
+      .filter(Boolean);
+  } catch {
+    return [];
   }
-  return COVER_ACCENTS[Math.abs(hash) % COVER_ACCENTS.length];
 }
 
 function extractYamlFrontmatter(text: string): {
@@ -154,7 +164,7 @@ function finalizeBook(input: {
     ),
     chapters: safeChapters,
     totalWordCount,
-    coverAccent: input.coverAccent ?? pickAccent(title),
+    coverAccent: input.coverAccent ?? pickAccent(),
   };
 }
 
@@ -413,7 +423,9 @@ export async function saveImportedBook(
   const tags = Array.from(
     new Set((overrides?.tags ?? imported.tags).map((t) => t.trim()).filter(Boolean)),
   ).slice(0, 32);
-  const coverAccent = overrides?.coverAccent || imported.coverAccent || 'indigo';
+  const coverAccent = overrides?.coverAccent?.trim()
+    ? overrides.coverAccent.trim()
+    : pickRandomCoverAccent(await getRecentCoverAccents(3));
   const candidateUrl =
     overrides?.sourceUrl !== undefined ? overrides.sourceUrl : imported.sourceUrl;
   const sourceUrl = candidateUrl && isSafeHttpUrl(candidateUrl) ? candidateUrl.trim() : null;

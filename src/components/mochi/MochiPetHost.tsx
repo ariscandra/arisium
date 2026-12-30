@@ -36,6 +36,11 @@ import { db } from '@/lib/db/dexie';
 import { mutateLocal } from '@/lib/db/mutations';
 import { STARTER_SEED_EPOCH } from '@/lib/db/seed';
 import { formatShortcut, useIsMac } from '@/lib/hooks/use-hotkey';
+import { useBackgroundImports } from '@/lib/import/background-import';
+import {
+  isNotesStudioRoute,
+  isReaderRoute,
+} from '@/lib/library/route-predicates';
 import {
   MochiBowlEngine,
   type BowlPersistPatch,
@@ -64,15 +69,26 @@ import {
 } from '@/lib/mochi/pet-engine';
 import {
   BUBBLE_DEFAULT_DURATION_MS,
+  DAILIES_COMPLETE_BUBBLE_TEXT,
+  collectAndEvaluateEventBubble,
   collectAndEvaluateProactiveBubble,
   formatLocalDateKey,
   readBubbleLedger,
   recordBubbleDismissed,
   recordBubbleShown,
   writeBubbleLedger,
+  type BubbleEventInput,
   type ProactiveBubbleAction,
+  type ProactiveBubbleCandidate,
   type ProactiveBubbleKicker,
 } from '@/lib/mochi/proactive-bubbles';
+import { createProceduralMochiSfx, type MochiSfxHook } from '@/lib/mochi/sfx';
+import {
+  getAmbientAudioServerSnapshot,
+  getAmbientAudioSnapshot,
+  subscribeAmbientAudio,
+  unlockAudioFromGesture,
+} from '@/lib/audio/ambient-engine';
 import {
   MOCHI_ATLAS,
   MOCHI_FX,
@@ -96,7 +112,7 @@ const NUDGE_AUTO_FADE_MS = 18_000; // 18 seconds
 const NOTE_TYPING_PAUSE_MS = 20_000; // 20 seconds
 const BOWL_AUTO_REFILL_CHECK_MS = 30_000; // 30 seconds
 const PROACTIVE_INITIAL_SETTLE_MS = 10_000; // 10 seconds
-const PROACTIVE_INTERVAL_MS = 60_000; // 60 seconds
+const PROACTIVE_INTERVAL_MS = 45_000; // 45 seconds
 
 interface ViewportPixelMetrics {
   viewportWidth: number;
@@ -223,6 +239,7 @@ export function MochiPetHost() {
 
   const mochiState = useLiveQuery(() => db.mochiState.get('singleton'), []);
   const calendarMeta = useLiveQuery(() => db._syncMeta.get('calendarStatus'), []);
+  const activeImports = useBackgroundImports();
 
   const metrics = useSyncExternalStore(
     subscribeViewportPixelMetrics,
@@ -233,6 +250,11 @@ export function MochiPetHost() {
     emptySubscribe,
     getDroppedTreatUrl,
     getServerDroppedTreatUrl,
+  );
+  const audioPrefs = useSyncExternalStore(
+    subscribeAmbientAudio,
+    getAmbientAudioSnapshot,
+    getAmbientAudioServerSnapshot,
   );
 
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -246,6 +268,8 @@ export function MochiPetHost() {
   const bubbleRef = useRef<HTMLDivElement | null>(null);
 
   const metricsRef = useRef<ViewportPixelMetrics>(metrics);
+  const audioPrefsRef = useRef(audioPrefs);
+  const sfxRef = useRef<MochiSfxHook | null>(null);
   const engineRef = useRef<MochiPetEngine | null>(null);
   const bowlEngineRef = useRef<MochiBowlEngine | null>(null);
   const hydratedFromDbRef = useRef(false);
@@ -305,6 +329,11 @@ export function MochiPetHost() {
   useEffect(() => {
     metricsRef.current = metrics;
   }, [metrics]);
+
+  useEffect(() => {
+    audioPrefsRef.current = audioPrefs;
+    engineRef.current?.updateConfig({ sfxEnabled: audioPrefs.mochiSfxEnabled });
+  }, [audioPrefs]);
 
   useEffect(() => {
     mochiStateRef.current = mochiState;
@@ -403,12 +432,17 @@ export function MochiPetHost() {
   const ensureEngine = useCallback((): MochiPetEngine => {
     if (engineRef.current === null) {
       const m = metricsRef.current;
+      if (sfxRef.current === null) {
+        sfxRef.current = createProceduralMochiSfx();
+      }
       engineRef.current = new MochiPetEngine({
         config: {
           viewportWidth: m.viewportWidth,
           scale: m.cssScale,
           spriteCssWidth: m.mochiCssPx,
+          sfxEnabled: audioPrefsRef.current.mochiSfxEnabled,
         },
+        sfx: sfxRef.current,
         onBowlEatMidpoint: (nowMs) => {
           const bowl = ensureBowlEngine();
           const res = bowl.consumeFood(25, nowMs);
@@ -496,28 +530,16 @@ export function MochiPetHost() {
     [emitBowlState, ensureBowlEngine, persistBowlPatch],
   );
 
-  const runProactiveCheck = useCallback(
-    async (bowlJustRefilled = false) => {
-      const engine = ensureEngine();
-      if (engine.chatOpen) return;
-
-      const nowMs = Date.now();
-      const candidate = await collectAndEvaluateProactiveBubble({
-        sessionStartedAtMs: sessionStartedAtRef.current || nowMs,
-        chatOpen: engine.chatOpen,
-        mochiAnim: engine.anim,
-        lastKeydownAtMs: lastKeydownAtRef.current,
-        bowlJustRefilled,
-        calendarNeedsReconnect: engine.calendarNeedsReconnect,
-        nowMs,
-      });
-
-      if (!candidate || engine.chatOpen) return;
-
+  const presentBubbleCandidate = useCallback(
+    (candidate: ProactiveBubbleCandidate, nowMs: number) => {
       const nextLedger = recordBubbleShown(
         readBubbleLedger(),
         candidate.triggerId,
         nowMs,
+        {
+          entityKey: candidate.entityKey,
+          markWaterToday: candidate.markWaterToday,
+        },
       );
       writeBubbleLedger(nextLedger);
       bubbleRemainingRef.current = candidate.durationMs || BUBBLE_DEFAULT_DURATION_MS;
@@ -533,7 +555,49 @@ export function MochiPetHost() {
         durationMs: candidate.durationMs || BUBBLE_DEFAULT_DURATION_MS,
       });
     },
-    [ensureEngine],
+    [],
+  );
+
+  const runEventBubbleCheck = useCallback(
+    async (event: BubbleEventInput) => {
+      const engine = ensureEngine();
+      if (engine.chatOpen) return;
+
+      const nowMs = Date.now();
+      const candidate = await collectAndEvaluateEventBubble({
+        event,
+        chatOpen: engine.chatOpen,
+        mochiAnim: engine.anim,
+        lastKeydownAtMs: lastKeydownAtRef.current,
+        nowMs,
+      });
+      if (!candidate || engine.chatOpen) return;
+      presentBubbleCandidate(candidate, nowMs);
+    },
+    [ensureEngine, presentBubbleCandidate],
+  );
+
+  const runProactiveCheck = useCallback(
+    async (bowlJustRefilled = false) => {
+      const engine = ensureEngine();
+      if (engine.chatOpen) return;
+
+      const nowMs = Date.now();
+      const candidate = await collectAndEvaluateProactiveBubble({
+        sessionStartedAtMs: sessionStartedAtRef.current || nowMs,
+        chatOpen: engine.chatOpen,
+        mochiAnim: engine.anim,
+        lastKeydownAtMs: lastKeydownAtRef.current,
+        activeRoute: prevPathnameRef.current,
+        bowlJustRefilled,
+        calendarNeedsReconnect: engine.calendarNeedsReconnect,
+        nowMs,
+      });
+
+      if (!candidate || engine.chatOpen) return;
+      presentBubbleCandidate(candidate, nowMs);
+    },
+    [ensureEngine, presentBubbleCandidate],
   );
 
   useEffect(() => {
@@ -550,7 +614,7 @@ export function MochiPetHost() {
     engine.updateConfig({
       stayHere: mochiState.stayHere,
       activityLevel: mochiState.activityLevel,
-      sfxEnabled: mochiState.sfxEnabled,
+      sfxEnabled: audioPrefsRef.current.mochiSfxEnabled,
       proactiveNudgesEnabled: mochiState.proactiveNudgesEnabled,
       showAmbientGreetings: mochiState.showAmbientGreetings,
     });
@@ -627,6 +691,11 @@ export function MochiPetHost() {
     });
   }, [ensureBowlEngine, ensureEngine, metrics]);
 
+  // Active-import curiosity: face up/right with HEAD_TILT while background imports run
+  useEffect(() => {
+    ensureEngine().setActiveImportPending(activeImports.length > 0);
+  }, [activeImports.length, ensureEngine]);
+
   // Sync calendar reconnect status from _syncMeta
   useEffect(() => {
     const engine = ensureEngine();
@@ -680,20 +749,86 @@ export function MochiPetHost() {
       }
     });
 
-    const unsubImport = workspaceBus.on('doc:imported', ({ isMessyPlaintext }) => {
-      const now = Date.now();
-      if (
-        isMessyPlaintext &&
+    const unsubImport = workspaceBus.on(
+      'doc:imported',
+      ({ documentId, title, isMessyPlaintext }) => {
+        const now = Date.now();
+        if (
+          isMessyPlaintext &&
+          engine.config.proactiveNudgesEnabled &&
+          now - lastStudyNudgeAtRef.current >= STUDY_NUDGE_COOLDOWN_MS
+        ) {
+          lastStudyNudgeAtRef.current = now;
+          showNudge({
+            kind: 'sparkle',
+            tooltip: 'Want me to tidy this formatting?',
+            createdAt: now,
+            expiresAt: now + NUDGE_AUTO_FADE_MS,
+            action: 'tidy',
+          });
+        }
+        void runEventBubbleCheck({
+          kind: 'doc_imported',
+          documentId,
+          title,
+          isMessyPlaintext,
+        });
+      },
+    );
+
+    const unsubChaptersSynced = workspaceBus.on(
+      'library:chapters-synced',
+      ({ documentId, title, addedCount, firstNewChapterIndex }) => {
+        void runEventBubbleCheck({
+          kind: 'new_chapters',
+          documentId,
+          title,
+          addedCount,
+          firstNewChapterIndex,
+        });
+      },
+    );
+
+    const unsubTaskCompleted = workspaceBus.on(
+      'task:completed',
+      ({ taskId, title }) => {
+        void runEventBubbleCheck({
+          kind: 'task_completed',
+          taskId,
+          title,
+        });
+      },
+    );
+
+    const unsubDailiesComplete = workspaceBus.on('desk:dailies-complete', () => {
+      const nowMs = Date.now();
+      const canReact =
+        engine.anim !== 'CURL_SLEEP' &&
+        engine.anim !== 'HELD' &&
+        engine.anim !== 'FALL';
+
+      if (canReact) {
+        engine.triggerReaction('jump_joy', undefined, 2600, nowMs);
+      }
+
+      const canShowBubble =
+        canReact &&
+        !engine.chatOpen &&
         engine.config.proactiveNudgesEnabled &&
-        now - lastStudyNudgeAtRef.current >= STUDY_NUDGE_COOLDOWN_MS
-      ) {
-        lastStudyNudgeAtRef.current = now;
-        showNudge({
-          kind: 'sparkle',
-          tooltip: 'Tidy this formatting?',
-          createdAt: now,
-          expiresAt: now + NUDGE_AUTO_FADE_MS,
-          action: 'tidy',
+        (mochiStateRef.current?.mochiProactiveBubbles ?? true);
+
+      if (canShowBubble) {
+        bubbleRemainingRef.current = 4800;
+        bubbleStartedAtRef.current = null;
+        setBubbleHovered(false);
+        setBubbleFocused(false);
+        setActiveBubble({
+          id: `dailies-complete-${nowMs}`,
+          triggerId: null,
+          kicker: 'DAILY GAME',
+          text: DAILIES_COMPLETE_BUBBLE_TEXT,
+          action: null,
+          durationMs: 4800,
         });
       }
     });
@@ -745,7 +880,7 @@ export function MochiPetHost() {
     const handleKeydown = () => {
       const now = Date.now();
       lastKeydownAtRef.current = now;
-      engine.markUserActivity(now);
+      engine.markTypingActivity(now);
     };
     const handleWindowPointerDown = () => {
       engine.markUserActivity(Date.now());
@@ -802,6 +937,9 @@ export function MochiPetHost() {
       unsubChatRect();
       unsubFeed();
       unsubImport();
+      unsubChaptersSynced();
+      unsubTaskCompleted();
+      unsubDailiesComplete();
       motionQuery.removeEventListener('change', applyReducedMotion);
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('keydown', handleKeydown);
@@ -820,6 +958,7 @@ export function MochiPetHost() {
     ensureEngine,
     persistPassiveSnapshot,
     refillBowl,
+    runEventBubbleCheck,
     showNudge,
   ]);
 
@@ -1252,6 +1391,9 @@ export function MochiPetHost() {
 
   // Pointer handlers on Mochi's tight hit-box
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (audioPrefsRef.current.mochiSfxEnabled) {
+      unlockAudioFromGesture();
+    }
     if (event.button === 1) {
       event.preventDefault();
       workspaceBus.emit('mochi:feed-treat', { source: 'middle-click' });
@@ -1367,6 +1509,9 @@ export function MochiPetHost() {
   // Pointer handlers on free-standing Draggable 16x12 Pixel Bowl (R8)
   const handleBowlPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
+    if (audioPrefsRef.current.mochiSfxEnabled) {
+      unlockAudioFromGesture();
+    }
     const bowl = ensureBowlEngine();
     bowlPointerDownRef.current = {
       pointerId: event.pointerId,
@@ -1507,13 +1652,19 @@ export function MochiPetHost() {
       refillBowl('manual_refill', nowMs);
       ensureEngine().walkToBowlAndEat(bowl.x, bowl.cssWidth, 'bowl', nowMs);
     } else if (action.actionType === 'open_chat') {
-      workspaceBus.emit('mochi:toggle-chat', {
-        open: true,
-        prompt: action.prompt,
-        source: 'bubble',
-      });
+      if (action.intent === 'brainstorm') {
+        workspaceBus.emit('mochi:request-brainstorm', { route: pathname });
+      } else if (action.intent === 'tidy') {
+        workspaceBus.emit('mochi:request-tidy', { route: pathname });
+      } else {
+        workspaceBus.emit('mochi:toggle-chat', {
+          open: true,
+          prompt: action.prompt,
+          source: 'bubble',
+        });
+      }
     }
-  }, [activeBubble, ensureBowlEngine, ensureEngine, refillBowl, router]);
+  }, [activeBubble, ensureBowlEngine, ensureEngine, pathname, refillBowl, router]);
 
   const handleBubbleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Escape') {
@@ -1581,8 +1732,8 @@ export function MochiPetHost() {
 
   // Mochi Right-Click Context Menu
   const contextEntries = useMemo<ContextMenuEntry[]>(() => {
-    const isNoteEditor = pathname.startsWith('/notes/') && pathname !== '/notes';
-    const isReader = pathname.startsWith('/library/') && pathname !== '/library';
+    const isNoteEditor = isNotesStudioRoute(pathname);
+    const isReader = isReaderRoute(pathname);
     const stayHere = mochiState?.stayHere ?? false;
     const quietMode = !(mochiState?.proactiveNudgesEnabled ?? true);
 
@@ -1753,7 +1904,7 @@ export function MochiPetHost() {
 
   return (
     <div
-      className="pointer-events-none fixed inset-0 z-[var(--z-mochi)] select-none"
+      className="mochi-overlay-layer pointer-events-none fixed inset-0 z-[var(--z-mochi)] select-none"
       aria-live="off"
     >
       {/* Dropped fallback pixel fish cue if triggered away from bowl */}
@@ -1906,10 +2057,10 @@ export function MochiPetHost() {
         </div>
       ) : null}
 
-      {/* Persian Mochi Compact Sprite Stage (scoped view-transition-name + single-rAF transform) */}
+      {/* Persian Mochi Compact Sprite Stage (single-rAF transform; pinned via outer mochi-overlay-layer) */}
       <div
         ref={stageRef}
-        className="mochi-host pointer-events-none fixed left-0 bottom-[var(--mochi-ground-y)] will-change-transform"
+        className="pointer-events-none fixed left-0 bottom-[var(--mochi-ground-y)] will-change-transform"
         style={{
           width: `${metrics.mochiCssPx}px`,
           height: `${metrics.mochiCssPx}px`,

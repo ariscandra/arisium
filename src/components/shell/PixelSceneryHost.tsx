@@ -15,8 +15,19 @@ const STAGE_H = 180;
 const ATLAS_W = 128;
 const ATLAS_H = 96;
 const FRAME_INTERVAL_MS = 1000 / 12;
+const HORIZON_CHECK_INTERVAL_MS = 10 * 60 * 1000;
 
 type SceneKey = 'desk' | 'library' | 'notes' | 'board' | 'settings' | 'login';
+type HorizonTone = 'midnight' | 'dawn' | 'dusk';
+
+interface ShootingStarState {
+  active: boolean;
+  startX: number;
+  startY: number;
+  dx: 1 | -1;
+  frame: number;
+  nextAtTick: number;
+}
 
 interface PropPlacement {
   id: string;
@@ -235,23 +246,41 @@ function buildRain(): RainDrop[] {
 
 const STAR_COLORS = ['#5B698A', '#A8B8D8', '#ECE9E2'] as const;
 
-function buildSkyBackdrop(): HTMLCanvasElement {
+const HORIZON_PALETTES: Record<
+  HorizonTone,
+  { mid: string; lower: string; topDitherStart: number }
+> = {
+  midnight: { mid: '#05070E', lower: '#0A0F1D', topDitherStart: 76 },
+  dawn: { mid: '#04060E', lower: '#0B1022', topDitherStart: 72 },
+  dusk: { mid: '#06040C', lower: '#120C1F', topDitherStart: 72 },
+};
+
+function getHorizonToneForHour(hour: number): HorizonTone {
+  if (hour >= 5 && hour <= 7) return 'dawn';
+  if (hour >= 18 && hour <= 20) return 'dusk';
+  return 'midnight';
+}
+
+function buildSkyBackdrop(tone: HorizonTone): HTMLCanvasElement {
   const off = document.createElement('canvas');
   off.width = STAGE_W;
   off.height = STAGE_H;
   const ctx = off.getContext('2d');
   if (!ctx) return off;
 
-  // True OLED zenith y = 0..75
-  ctx.fillStyle = '#000000';
-  ctx.fillRect(0, 0, STAGE_W, 76);
+  const palette = HORIZON_PALETTES[tone];
 
-  // 2x2 Bayer-dithered #000000 -> #05070E (y = 76..111, 3 densities: 25%, 50%, 75%)
+  // True OLED zenith (strictly #000000 upper sky & room void)
   ctx.fillStyle = '#000000';
-  ctx.fillRect(0, 76, STAGE_W, 36);
-  ctx.fillStyle = '#05070E';
-  for (let y = 76; y <= 111; y++) {
-    const level = y < 88 ? 1 : y < 100 ? 2 : 3;
+  ctx.fillRect(0, 0, STAGE_W, palette.topDitherStart);
+
+  // 2x2 Bayer-dithered #000000 -> time-of-day lower horizon mid band (3 densities)
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, palette.topDitherStart, STAGE_W, 112 - palette.topDitherStart);
+  ctx.fillStyle = palette.mid;
+  for (let y = palette.topDitherStart; y <= 111; y++) {
+    const progress = (y - palette.topDitherStart) / (112 - palette.topDitherStart);
+    const level = progress < 0.34 ? 1 : progress < 0.67 ? 2 : 3;
     const row = BAYER_2X2[y & 1];
     for (let x = 0; x < STAGE_W; x++) {
       if (row[x & 1] < level) {
@@ -260,10 +289,10 @@ function buildSkyBackdrop(): HTMLCanvasElement {
     }
   }
 
-  // Deep midnight horizon #05070E -> #0A0F1D (y = 112..149)
-  ctx.fillStyle = '#05070E';
+  // Deep lower horizon band (y = 112..149)
+  ctx.fillStyle = palette.mid;
   ctx.fillRect(0, 112, STAGE_W, 38);
-  ctx.fillStyle = '#0A0F1D';
+  ctx.fillStyle = palette.lower;
   for (let y = 112; y <= 149; y++) {
     const level = y < 121 ? 1 : y < 130 ? 2 : y < 140 ? 3 : 4;
     const row = BAYER_2X2[y & 1];
@@ -274,12 +303,12 @@ function buildSkyBackdrop(): HTMLCanvasElement {
     }
   }
 
-  // Bottom return #0A0F1D -> #05070E -> #000000 (y = 150..179)
+  // Bottom return to pure #000000 OLED (y = 150..179)
   for (let y = 150; y < STAGE_H; y++) {
-    ctx.fillStyle = y < 160 ? '#05070E' : '#000000';
+    ctx.fillStyle = y < 160 ? palette.mid : '#000000';
     ctx.fillRect(0, y, STAGE_W, 1);
     if (y < 160) {
-      ctx.fillStyle = '#0A0F1D';
+      ctx.fillStyle = palette.lower;
       const row = BAYER_2X2[y & 1];
       const level = y < 155 ? 2 : 1;
       for (let x = 0; x < STAGE_W; x++) {
@@ -325,13 +354,37 @@ function buildSkyBackdrop(): HTMLCanvasElement {
   return off;
 }
 
+function drawShootingStar(
+  ctx: CanvasRenderingContext2D,
+  star: ShootingStarState,
+): void {
+  if (!star.active || star.frame < 0 || star.frame >= 4) return;
+  const headX = star.startX + star.dx * star.frame * 4;
+  const headY = star.startY + star.frame * 2;
+  const tailLen = star.frame === 0 ? 2 : star.frame === 1 ? 4 : star.frame === 2 ? 5 : 3;
+
+  for (let t = 1; t <= tailLen; t++) {
+    const tx = headX - star.dx * t * 2;
+    const ty = headY - Math.floor(t / 2);
+    if (tx < 0 || tx >= STAGE_W || ty < 8 || ty > 46) continue;
+    ctx.fillStyle = t === tailLen ? '#4B749E' : '#8BD0FF';
+    ctx.fillRect(tx, ty, 1, 1);
+  }
+
+  if (headX >= 0 && headX < STAGE_W && headY >= 8 && headY <= 46) {
+    ctx.fillStyle = '#FFFDF7';
+    ctx.fillRect(headX, headY, 1, 1);
+  }
+}
+
 function drawSkyFrame(
   ctx: CanvasRenderingContext2D,
   backdrop: HTMLCanvasElement,
   stars: readonly StarDef[],
   rain: readonly RainDrop[],
   tick: number,
-  animateRain: boolean,
+  animateMotion: boolean,
+  shootingStar?: ShootingStarState,
 ): void {
   ctx.drawImage(backdrop, 0, 0);
 
@@ -353,8 +406,13 @@ function drawSkyFrame(
     }
   }
 
+  // Occasional subtle 4-frame diagonal pixel shooting star (skipped under reduced motion)
+  if (animateMotion && shootingStar) {
+    drawShootingStar(ctx, shootingStar);
+  }
+
   // 24 subtle diagonal 1x4 pixel rain streaks (-1px X, +2px Y per tick)
-  if (animateRain) {
+  if (animateMotion) {
     for (let i = 0; i < rain.length; i++) {
       const drop = rain[i];
       const baseX = ((drop.x - tick) % STAGE_W + STAGE_W) % STAGE_W;
@@ -428,6 +486,7 @@ export function PixelSceneryHost() {
   const skyCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const sceneStageRef = useRef<HTMLDivElement | null>(null);
   const incomingLayerRef = useRef<HTMLDivElement | null>(null);
+  const outgoingLayerRef = useRef<HTMLDivElement | null>(null);
   const [layers, setLayers] = useState<{ current: SceneKey; outgoing: SceneKey | null }>({
     current: scene,
     outgoing: null,
@@ -475,15 +534,57 @@ export function PixelSceneryHost() {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const backdrop = buildSkyBackdrop();
+    let currentTone = getHorizonToneForHour(new Date().getHours());
+    let backdrop = buildSkyBackdrop(currentTone);
     const stars = buildStars();
     const rain = buildRain();
+    const starRng = createRng(0x3f18c2d);
     const reducedQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    const nextShootingDelayTicks = () =>
+      Math.round((35 + starRng() * 30) * 12);
+
+    const shootingStar: ShootingStarState = {
+      active: false,
+      startX: 60,
+      startY: 16,
+      dx: 1,
+      frame: 0,
+      nextAtTick: nextShootingDelayTicks(),
+    };
 
     let tick = 0;
     let rafId: number | null = null;
     let lastTime = 0;
     let accumulator = 0;
+
+    const refreshHorizonTone = () => {
+      const nextTone = getHorizonToneForHour(new Date().getHours());
+      if (nextTone !== currentTone) {
+        currentTone = nextTone;
+        backdrop = buildSkyBackdrop(currentTone);
+        if (reducedQuery.matches) {
+          drawSkyFrame(ctx, backdrop, stars, rain, 0, false);
+        }
+      }
+    };
+
+    const advanceShootingStar = (steps: number) => {
+      if (shootingStar.active) {
+        shootingStar.frame += steps;
+        if (shootingStar.frame >= 4) {
+          shootingStar.active = false;
+          shootingStar.nextAtTick = tick + nextShootingDelayTicks();
+        }
+      } else if (tick >= shootingStar.nextAtTick) {
+        // Upper sky y = 8..46 (startY = 10..38 + max 6px drop = <= 44), clear of moon at x=248
+        shootingStar.active = true;
+        shootingStar.startX = 28 + Math.floor(starRng() * 184);
+        shootingStar.startY = 10 + Math.floor(starRng() * 29);
+        shootingStar.dx = starRng() < 0.5 ? 1 : -1;
+        shootingStar.frame = 0;
+      }
+    };
 
     const stopLoop = () => {
       if (rafId !== null) {
@@ -505,18 +606,21 @@ export function PixelSceneryHost() {
         const steps = Math.min(3, Math.floor(accumulator / FRAME_INTERVAL_MS));
         accumulator -= steps * FRAME_INTERVAL_MS;
         tick += steps;
-        drawSkyFrame(ctx, backdrop, stars, rain, tick, true);
+        advanceShootingStar(steps);
+        drawSkyFrame(ctx, backdrop, stars, rain, tick, true, shootingStar);
       }
       rafId = window.requestAnimationFrame(frame);
     };
 
     const startLoop = () => {
       stopLoop();
+      refreshHorizonTone();
       if (reducedQuery.matches) {
+        shootingStar.active = false;
         drawSkyFrame(ctx, backdrop, stars, rain, 0, false);
         return;
       }
-      drawSkyFrame(ctx, backdrop, stars, rain, tick, true);
+      drawSkyFrame(ctx, backdrop, stars, rain, tick, true, shootingStar);
       if (!document.hidden) {
         lastTime = 0;
         accumulator = 0;
@@ -525,41 +629,58 @@ export function PixelSceneryHost() {
     };
 
     startLoop();
+    const horizonTimer = window.setInterval(
+      refreshHorizonTone,
+      HORIZON_CHECK_INTERVAL_MS,
+    );
     document.addEventListener('visibilitychange', startLoop);
     reducedQuery.addEventListener('change', startLoop);
 
     return () => {
       stopLoop();
+      window.clearInterval(horizonTimer);
       document.removeEventListener('visibilitychange', startLoop);
       reducedQuery.removeEventListener('change', startLoop);
     };
   }, []);
 
-  // Tier 2 240ms ease opacity crossfade on route change
+  // Tier 2 snappy 150ms incoming / 100ms outgoing crossfade on route change
   const { current: currentScene, outgoing: outgoingScene } = layers;
   useLayoutEffect(() => {
     if (!outgoingScene) return;
-    const el = incomingLayerRef.current;
+    const incomingEl = incomingLayerRef.current;
+    const outgoingEl = outgoingLayerRef.current;
     const reduced =
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    let anim: Animation | undefined;
-    if (el && !reduced && typeof el.animate === 'function') {
-      anim = el.animate([{ opacity: 0 }, { opacity: 1 }], {
-        duration: 240,
-        easing: 'ease',
-        fill: 'none',
-      });
+    let incomingAnim: Animation | undefined;
+    let outgoingAnim: Animation | undefined;
+    if (!reduced) {
+      if (incomingEl && typeof incomingEl.animate === 'function') {
+        incomingAnim = incomingEl.animate([{ opacity: 0 }, { opacity: 1 }], {
+          duration: 150,
+          easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+          fill: 'none',
+        });
+      }
+      if (outgoingEl && typeof outgoingEl.animate === 'function') {
+        outgoingAnim = outgoingEl.animate([{ opacity: 1 }, { opacity: 0 }], {
+          duration: 100,
+          easing: 'ease-out',
+          fill: 'forwards',
+        });
+      }
     }
 
     const timer = window.setTimeout(() => {
       setLayers((prev) => (prev.outgoing ? { current: prev.current, outgoing: null } : prev));
-    }, reduced ? 20 : 250);
+    }, reduced ? 20 : 160);
 
     return () => {
       window.clearTimeout(timer);
-      anim?.cancel();
+      incomingAnim?.cancel();
+      outgoingAnim?.cancel();
     };
   }, [currentScene, outgoingScene]);
 
@@ -591,7 +712,11 @@ export function PixelSceneryHost() {
       >
         <div ref={sceneStageRef} className="relative shrink-0" style={stageStyle}>
           {outgoingScene ? (
-            <div key={`out-${outgoingScene}`} className="absolute inset-0 opacity-100">
+            <div
+              ref={outgoingLayerRef}
+              key={`out-${outgoingScene}`}
+              className="absolute inset-0 opacity-100"
+            >
               <Image
                 src={`/scenes/${outgoingScene}.png`}
                 alt=""

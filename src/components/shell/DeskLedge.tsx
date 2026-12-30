@@ -161,7 +161,7 @@ export function DeskLedge() {
           restOnActive
           glideRadius="4px"
           aria-label="Workspace rooms"
-          className="flex items-center gap-1"
+          className="relative z-[1] flex items-center gap-1"
         >
           {NAV_ITEMS.map(({ href, label, icon: Icon }, index) => {
             const isActive = index === activeIndex;
@@ -221,7 +221,7 @@ export function DeskLedge() {
         />
 
         {/* Right Zone: Compact Icon-First Action Cluster */}
-        <div className="flex items-center gap-1.5">
+        <div className="relative z-[1] flex items-center gap-1.5">
           <AppTooltip
             content="Quick capture"
             shortcut={formatShortcut('Alt+C', isMac)}

@@ -1,7 +1,6 @@
 'use client';
 
 import {
-  ViewTransition,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -12,7 +11,7 @@ import {
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ArrowUp, ChevronLeft, ChevronRight } from 'lucide-react';
 import {
   ChapterDrawer,
   type ChapterMetaItem,
@@ -25,6 +24,7 @@ import { db } from '@/lib/db/dexie';
 import { mutateLocal } from '@/lib/db/mutations';
 import {
   countWords,
+  formatReadingTime,
   formatWordCount,
   renderMarkdownToSafeHtml,
 } from '@/lib/import/sanitize';
@@ -104,17 +104,43 @@ export function ReaderView({ documentId }: ReaderViewProps) {
 
   const prefs: ReaderPrefs = mochiState?.readerPrefs ?? DEFAULT_READER_PREFS;
 
-  const [activeIndex, setActiveIndex] = useState<number>(0);
-  const initializedIndexRef = useRef(false);
+  const [manualIndex, setActiveIndex] = useState<number | null>(null);
+  const [initialChapterParam] = useState<string | null>(() =>
+    searchParams.get('chapter'),
+  );
+  const strippedChapterParamRef = useRef(false);
+  const chapterQueryParam = searchParams.get('chapter');
+  const tidyQueryParam = searchParams.get('tidy');
+
+  const maxIndex = doc ? Math.max(0, doc.chapterCount - 1) : 0;
+  const parsedInitialChapter =
+    initialChapterParam && /^[1-9]\d*$/.test(initialChapterParam.trim())
+      ? Number.parseInt(initialChapterParam.trim(), 10) - 1
+      : null;
+  const activeIndex =
+    manualIndex !== null
+      ? Math.max(0, Math.min(maxIndex, manualIndex))
+      : doc
+        ? Math.max(
+            0,
+            Math.min(maxIndex, parsedInitialChapter ?? doc.currentChapterIndex),
+          )
+        : 0;
 
   useEffect(() => {
-    if (doc && !initializedIndexRef.current) {
-      initializedIndexRef.current = true;
-      setActiveIndex(
-        Math.max(0, Math.min(Math.max(0, doc.chapterCount - 1), doc.currentChapterIndex)),
-      );
+    if (!doc || strippedChapterParamRef.current) return;
+    if (!chapterQueryParam || !/^[1-9]\d*$/.test(chapterQueryParam.trim())) {
+      return;
     }
-  }, [doc]);
+    strippedChapterParamRef.current = true;
+    const nextParams = new URLSearchParams(searchParams.toString());
+    nextParams.delete('chapter');
+    const nextQs = nextParams.toString();
+    router.replace(
+      nextQs ? `/library/${documentId}/read?${nextQs}` : `/library/${documentId}/read`,
+      { scroll: false },
+    );
+  }, [doc, chapterQueryParam, documentId, router, searchParams]);
 
   // Load ONLY the active DocumentChapter row via compound index [documentId+chapterIndex]
   const activeChapter = useLiveQuery(
@@ -132,6 +158,9 @@ export function ReaderView({ documentId }: ReaderViewProps) {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [liveProgress, setLiveProgress] = useState(0);
+  const [zenMode, setZenMode] = useState(false);
+  const [zenPointerTop, setZenPointerTop] = useState(false);
+  const [showBackToTop, setShowBackToTop] = useState(false);
 
   // On-demand edit state
   const [isEditing, setIsEditing] = useState(false);
@@ -333,6 +362,7 @@ export function ReaderView({ documentId }: ReaderViewProps) {
       setEditTitle(activeChapter.title);
       setEditContent(activeChapter.contentMarkdown);
       setTidyOpen(false);
+      setZenMode(false);
       setIsEditing(true);
       return;
     }
@@ -421,18 +451,28 @@ export function ReaderView({ documentId }: ReaderViewProps) {
     }
   }, [activeChapter, isEditing]);
 
-  // Honor ?tidy=1 query param from Library context menu
+  // Honor ?tidy=1 query param from Library context menu (waiting until target chapter is loaded)
   useEffect(() => {
     if (
-      searchParams.get('tidy') === '1' &&
+      tidyQueryParam === '1' &&
+      !chapterQueryParam &&
       activeChapter &&
+      activeChapter.chapterIndex === activeIndex &&
       !autoTidyTriggeredRef.current
     ) {
       autoTidyTriggeredRef.current = true;
-      router.replace(`/library/${documentId}`, { scroll: false });
+      router.replace(`/library/${documentId}/read`, { scroll: false });
       void handleStartTidy();
     }
-  }, [searchParams, activeChapter, documentId, router, handleStartTidy]);
+  }, [
+    tidyQueryParam,
+    chapterQueryParam,
+    activeChapter,
+    activeIndex,
+    documentId,
+    router,
+    handleStartTidy,
+  ]);
 
   // Listen to Mochi right-click "Tidy active note" & Mochi AI tidyNote tool previews
   useEffect(() => {
@@ -640,7 +680,96 @@ export function ReaderView({ documentId }: ReaderViewProps) {
       }),
     { allowInInput: true },
   );
+  const toggleZen = useCallback(() => {
+    setZenMode((prev) => !prev);
+    setZenPointerTop(false);
+  }, []);
+
+  const exitZen = useCallback(() => {
+    setZenMode(false);
+    setZenPointerTop(false);
+  }, []);
+
   useHotkey('e', () => void handleToggleEdit());
+  useHotkey('f', () => {
+    if (!isEditing) {
+      toggleZen();
+    }
+  });
+  useHotkey(
+    'esc',
+    () => {
+      if (drawerOpen) {
+        setDrawerOpen(false);
+        return;
+      }
+      if (
+        typeof document !== 'undefined' &&
+        document.querySelector('[role="dialog"]')
+      ) {
+        return;
+      }
+      if (zenMode) {
+        exitZen();
+      }
+    },
+    { enabled: drawerOpen || zenMode, allowInInput: false },
+  );
+
+  // Sync ephemeral Zen focus mode with root data attribute & event bus
+  useEffect(() => {
+    if (zenMode) {
+      document.documentElement.dataset.readerZen = 'true';
+    } else {
+      delete document.documentElement.dataset.readerZen;
+    }
+    workspaceBus.emit('reader:zen-mode', { active: zenMode });
+  }, [zenMode]);
+
+  // Always clear Zen focus attribute & bus state on unmount
+  useEffect(() => {
+    return () => {
+      delete document.documentElement.dataset.readerZen;
+      workspaceBus.emit('reader:zen-mode', { active: false });
+    };
+  }, []);
+
+  // Reveal ReaderBar when pointer enters top 48px during Zen mode
+  useEffect(() => {
+    if (!zenMode) return;
+    const onMouseMove = (event: MouseEvent) => {
+      setZenPointerTop(event.clientY <= 48);
+    };
+    const onMouseLeave = () => {
+      setZenPointerTop(false);
+    };
+    window.addEventListener('mousemove', onMouseMove, { passive: true });
+    document.addEventListener('mouseleave', onMouseLeave);
+    return () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      document.removeEventListener('mouseleave', onMouseLeave);
+    };
+  }, [zenMode]);
+
+  // Deep-scroll Back to top visibility
+  useEffect(() => {
+    const onScroll = () => {
+      setShowBackToTop(window.scrollY > 900);
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  const handleBackToTop = useCallback(() => {
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({
+      top: 0,
+      behavior: prefersReduced ? ('instant' as ScrollBehavior) : 'smooth',
+    });
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -686,13 +815,17 @@ export function ReaderView({ documentId }: ReaderViewProps) {
   return (
     <div className="view-canvas">
       <ReaderBar
+        documentId={documentId}
         title={doc.title}
         chapterCount={totalChapters}
         chapterIndex={activeIndex}
+        chapterWordCount={activeChapter?.wordCount ?? 0}
         progress={liveProgress}
         isBookmarked={doc.isBookmarked}
         isEditing={isEditing}
         isTidying={tidyStreaming}
+        zenMode={zenMode}
+        zenReveal={zenMode && zenPointerTop}
         prefs={prefs}
         onToggleChapters={() => setDrawerOpen((v) => !v)}
         onChangePrefs={(patch) => void updateReaderPrefs(patch)}
@@ -704,6 +837,9 @@ export function ReaderView({ documentId }: ReaderViewProps) {
         onStartTidy={() => void handleStartTidy()}
         onToggleEdit={() => void handleToggleEdit()}
         onToggleBookmark={() => void handleToggleBookmark()}
+        onToggleZen={() => {
+          if (!isEditing) toggleZen();
+        }}
       />
 
       <ChapterDrawer
@@ -743,22 +879,17 @@ export function ReaderView({ documentId }: ReaderViewProps) {
           measure={prefs.measure}
         />
       ) : (
-        <ViewTransition
-          name={`book-cover-${doc.id}`}
-          share="book-morph"
-          default="none"
+        <article
+          ref={sheetRef}
+          data-theme={isSepia ? 'sepia' : 'night'}
+          style={{
+            maxWidth: `${prefs.measure + 96}px`,
+            backgroundColor: isSepia ? 'var(--paper-bg)' : 'var(--bg-desk)',
+            color: isSepia ? 'var(--paper-ink)' : 'var(--ink-primary)',
+            borderColor: isSepia ? 'var(--paper-border)' : 'var(--border-subtle)',
+          }}
+          className="reader-sheet mx-auto w-full rounded-[10px] border px-[clamp(24px,5vw,48px)] py-10 shadow-[0_18px_48px_rgba(0,0,0,0.72)]"
         >
-          <article
-            ref={sheetRef}
-            data-theme={isSepia ? 'sepia' : 'night'}
-            style={{
-              maxWidth: `${prefs.measure + 96}px`,
-              backgroundColor: isSepia ? 'var(--paper-bg)' : 'var(--bg-desk)',
-              color: isSepia ? 'var(--paper-ink)' : 'var(--ink-primary)',
-              borderColor: isSepia ? 'var(--paper-border)' : 'var(--border-subtle)',
-            }}
-            className="reader-sheet mx-auto w-full rounded-[10px] border px-[clamp(24px,5vw,48px)] py-10 shadow-[0_18px_48px_rgba(0,0,0,0.72)]"
-          >
           <div
             style={{ maxWidth: `${prefs.measure}px` }}
             className="mx-auto"
@@ -794,8 +925,11 @@ export function ReaderView({ documentId }: ReaderViewProps) {
                   <span aria-hidden="true">·</span>
                 ) : null}
                 {activeChapter ? (
-                  <span className="font-mono text-[11.5px]">
+                  <span className="tnum font-mono text-[11.5px]">
                     {formatWordCount(activeChapter.wordCount)}
+                    {activeChapter.wordCount > 0
+                      ? ` · ~${formatReadingTime(activeChapter.wordCount)} read`
+                      : ''}
                   </span>
                 ) : null}
                 {hasRawBackup ? (
@@ -881,8 +1015,7 @@ export function ReaderView({ documentId }: ReaderViewProps) {
               </footer>
             ) : null}
           </div>
-          </article>
-        </ViewTransition>
+        </article>
       )}
 
       <SelectionPopover
@@ -891,6 +1024,35 @@ export function ReaderView({ documentId }: ReaderViewProps) {
         onCopyQuote={(q) => void handleCopyQuote(q)}
         onAddToNotes={(q) => void handleAddToNotes(q)}
       />
+
+      {zenMode ? (
+        <button
+          type="button"
+          onClick={exitZen}
+          aria-label="Exit focus reading"
+          className="fixed right-4 bottom-4 z-[var(--z-sticky)] inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-glass-elevated)] px-2.5 font-mono text-[11px] text-[var(--ink-muted)] opacity-20 backdrop-blur-md transition-[opacity,color,border-color] duration-150 hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)] hover:opacity-100 focus-visible:opacity-100"
+        >
+          <span>F</span>
+          <span aria-hidden="true">·</span>
+          <span>Exit focus</span>
+        </button>
+      ) : null}
+
+      <button
+        type="button"
+        aria-label="Back to top"
+        title="Back to top"
+        aria-hidden={!(showBackToTop && !zenMode && !isEditing && !drawerOpen)}
+        tabIndex={showBackToTop && !zenMode && !isEditing && !drawerOpen ? 0 : -1}
+        onClick={handleBackToTop}
+        className={`fixed bottom-[calc(var(--ledge-height)+16px)] left-4 z-[var(--z-sticky)] inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] text-[var(--ink-secondary)] backdrop-blur-md transition-[opacity,color,border-color,transform] duration-150 hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)] active:scale-[0.97] ${
+          showBackToTop && !zenMode && !isEditing && !drawerOpen
+            ? 'opacity-100'
+            : 'pointer-events-none opacity-0'
+        }`}
+      >
+        <ArrowUp size={15} strokeWidth={1.75} aria-hidden="true" />
+      </button>
     </div>
   );
 }

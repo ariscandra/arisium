@@ -7,6 +7,12 @@ import {
   type PetReactionAnimation,
 } from '@/lib/mochi/events';
 import {
+  BUBBLE_MICRO_COOLDOWN_MS,
+  BUBBLE_MICRO_DURATION_MS,
+  MOCHI_MICRO_BUBBLES,
+  type MochiMicroBubbleKind,
+} from '@/lib/mochi/proactive-bubbles';
+import {
   MOCHI_ANIMS,
   MOCHI_ATLAS,
   PERSIAN_CLIPS,
@@ -101,6 +107,9 @@ export const STROKE_TELEPORT_MAX_PX = 80;
 export const GRAVITY_BASE_PX_S2 = 1500;
 export const CURIOUS_DWELL_MS = 1400;
 export const CURIOUS_COOLDOWN_MS = 25_000;
+export const HEAD_TILT_DWELL_MS = 450;
+export const HEAD_TILT_COOLDOWN_MS = 12_000;
+export const TYPING_CALM_WINDOW_MS = 15_000;
 export const POUNCE_COOLDOWN_MS = 15_000;
 export const ALERT_COOLDOWN_MS = 10_000;
 export const WALK_SPEED_PX_S = 45;
@@ -112,7 +121,7 @@ export const AUTO_HUNGER_ENERGY_THRESHOLD = 55;
 export const AUTO_HUNGER_INTERVAL_MS = 90 * 60 * 1000;
 export const DESKTOP_CHAT_YIELD_MIN_VW = 768;
 export const WELCOME_BACK_GREETING =
-  'Welcome back. Your desk is right where you left it.';
+  'Welcome back, Aris. Kept your desk warm for you, nya~';
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -251,7 +260,9 @@ export class MochiPetEngine {
   private earTwitchRemainingMs = 0;
   private sessionStartMs: number;
   private lastUserActivityMs: number;
+  private lastKeydownAtMs = 0;
   private lastTickMs: number;
+  private lastMicroBubbleAtMs = 0;
 
   // Motion targets & timers
   private walkTargetX: number | null = null;
@@ -265,6 +276,11 @@ export class MochiPetEngine {
   private walkingToBowl = false;
   private eatingFromBowl = false;
   private bowlEatMidpointFired = false;
+  private postMealPurr = false;
+  private preNapYawnPlayed = false;
+  private pendingSleepAfterYawn = false;
+  private activeImportPending = false;
+  private importLookCooldownUntilMs = 0;
 
   // Pounce parabola state
   private pounceStartX = 0;
@@ -276,6 +292,8 @@ export class MochiPetEngine {
   // Curious cursor state
   private curiousDwellMs = 0;
   private curiousCooldownUntilMs = 0;
+  private headTiltDwellMs = 0;
+  private headTiltCooldownUntilMs = 0;
   private alertCooldownUntilMs = 10_000;
   private lastCursorX: number | null = null;
 
@@ -354,6 +372,52 @@ export class MochiPetEngine {
     return this.anim;
   }
 
+  public isEarTwitching(): boolean {
+    return this.earTwitchRemainingMs > 0;
+  }
+
+  public setActiveImportPending(active: boolean, nowMs = this.nowFn()): void {
+    this.activeImportPending = active;
+    if (!active) {
+      this.importLookCooldownUntilMs = 0;
+    } else if (nowMs >= this.importLookCooldownUntilMs) {
+      this.importLookCooldownUntilMs = nowMs;
+    }
+  }
+
+  public markTypingActivity(nowMs = this.nowFn()): void {
+    this.lastKeydownAtMs = nowMs;
+    this.markUserActivity(nowMs);
+  }
+
+  private maybeShowMicroBubble(
+    kind: MochiMicroBubbleKind,
+    nowMs = this.nowFn(),
+  ): boolean {
+    if (
+      this.chatOpen ||
+      !this.config.showAmbientGreetings ||
+      !this.config.proactiveNudgesEnabled
+    ) {
+      return false;
+    }
+    if (
+      this.lastMicroBubbleAtMs > 0 &&
+      nowMs - this.lastMicroBubbleAtMs < BUBBLE_MICRO_COOLDOWN_MS
+    ) {
+      return false;
+    }
+    if (this.rng() >= 0.42) {
+      return false;
+    }
+    this.lastMicroBubbleAtMs = nowMs;
+    this.bubble = {
+      text: MOCHI_MICRO_BUBBLES[kind],
+      untilMs: nowMs + BUBBLE_MICRO_DURATION_MS,
+    };
+    return true;
+  }
+
   public getRunwayBounds(): [number, number] {
     const spriteW = this.getSpriteCssWidth();
     const minX = 24;
@@ -429,6 +493,10 @@ export class MochiPetEngine {
 
   public markUserActivity(nowMs = this.nowFn()): void {
     this.lastUserActivityMs = nowMs;
+    if (this.anim !== 'CURL_SLEEP' && this.anim !== 'LIE_DOWN') {
+      this.preNapYawnPlayed = false;
+      this.pendingSleepAfterYawn = false;
+    }
   }
 
   public setAnim(next: MochiAnimState, durationMs?: number): void {
@@ -527,6 +595,8 @@ export class MochiPetEngine {
       );
       this.needs.boredom = clamp(this.needs.boredom - 15, 0, 100);
       this.manualNap = false;
+      this.preNapYawnPlayed = false;
+      this.pendingSleepAfterYawn = false;
       this.lastUserActivityMs = nowMs;
 
       if (!this.config.reducedMotion) {
@@ -619,6 +689,7 @@ export class MochiPetEngine {
         }
         this.playSfx('trill');
       }
+      this.maybeShowMicroBubble('pet', nowMs);
       return true;
     }
 
@@ -755,8 +826,11 @@ export class MochiPetEngine {
   public wakeUp(nowMs = this.nowFn()): void {
     this.markUserActivity(nowMs);
     this.manualNap = false;
+    this.preNapYawnPlayed = false;
+    this.pendingSleepAfterYawn = false;
     if (this.anim === 'CURL_SLEEP' || this.anim === 'LIE_DOWN') {
       this.setAnim(this.config.reducedMotion ? 'IDLE_SIT' : 'WAKE_UP');
+      this.maybeShowMicroBubble('wake', nowMs);
     }
   }
 
@@ -1050,6 +1124,7 @@ export class MochiPetEngine {
 
     if (!cursorNearLedge || distWidths < 1.4 || distWidths > 5.5) {
       this.curiousDwellMs = 0;
+      this.headTiltDwellMs = 0;
       return;
     }
 
@@ -1060,6 +1135,7 @@ export class MochiPetEngine {
     ) {
       this.pounceCooldownUntilMs = nowMs + POUNCE_COOLDOWN_MS;
       this.curiousDwellMs = 0;
+      this.headTiltDwellMs = 0;
       this.dir = dx >= 0 ? 1 : -1;
       const [minX, maxX] = this.getActivePatrolBounds();
       const maxLeap = 5 * spriteW;
@@ -1069,11 +1145,29 @@ export class MochiPetEngine {
       return;
     }
 
+    // Brief cursor linger within 1.4-4.0 sprite widths (450ms) -> HEAD_TILT (12s cooldown)
+    if (distWidths <= 4.0) {
+      if (nowMs >= this.headTiltCooldownUntilMs) {
+        this.headTiltDwellMs += Math.max(0, dtMs);
+        if (this.headTiltDwellMs >= HEAD_TILT_DWELL_MS) {
+          this.headTiltDwellMs = 0;
+          this.headTiltCooldownUntilMs = nowMs + HEAD_TILT_COOLDOWN_MS;
+          this.dir = dx >= 0 ? 1 : -1;
+          if (this.anim === 'IDLE_SIT' || this.anim === 'LOAF') {
+            this.setAnim('CURIOUS_LOOK', 1600);
+          }
+        }
+      }
+    } else {
+      this.headTiltDwellMs = 0;
+    }
+
     // Resting/gentle cursor nearby for 1.4s -> curious approach (25s cooldown)
     if (nowMs >= this.curiousCooldownUntilMs) {
       this.curiousDwellMs += Math.max(0, dtMs);
       if (this.curiousDwellMs >= CURIOUS_DWELL_MS) {
         this.curiousDwellMs = 0;
+        this.headTiltDwellMs = 0;
         this.curiousCooldownUntilMs = nowMs + CURIOUS_COOLDOWN_MS;
         this.dir = dx >= 0 ? 1 : -1;
         const [minX, maxX] = this.getActivePatrolBounds();
@@ -1125,17 +1219,25 @@ export class MochiPetEngine {
     this.updateNeeds(dtSec, localHour);
 
     // 2. Advance sprite frame timer (with stroke petting speedup & EAR_TWITCH micro-clip)
-    if (this.anim === 'IDLE_SIT' && this.earTwitchRemainingMs > 0) {
+    if (
+      (this.anim === 'IDLE_SIT' || this.anim === 'LOAF') &&
+      this.earTwitchRemainingMs > 0
+    ) {
       const earClip = PERSIAN_CLIPS.EAR_TWITCH;
       this.earTwitchRemainingMs = Math.max(
         0,
         this.earTwitchRemainingMs - clampedDt,
       );
-      this.frameElapsedMs += clampedDt;
-      while (this.frameElapsedMs >= earClip.frameDurationMs) {
-        this.frameElapsedMs -= earClip.frameDurationMs;
-        if (this.frameIndex + 1 < earClip.frames.length) {
-          this.frameIndex++;
+      if (this.anim === 'LOAF') {
+        // Hold LOAF_AWAKE's right-ear-flick frame (index 2) without leaving loaf silhouette
+        this.frameIndex = 2;
+      } else {
+        this.frameElapsedMs += clampedDt;
+        while (this.frameElapsedMs >= earClip.frameDurationMs) {
+          this.frameElapsedMs -= earClip.frameDurationMs;
+          if (this.frameIndex + 1 < earClip.frames.length) {
+            this.frameIndex++;
+          }
         }
       }
       if (this.earTwitchRemainingMs <= 0) {
@@ -1144,7 +1246,10 @@ export class MochiPetEngine {
         this.nextEarTwitchMs = 5500 + this.rng() * 6500;
       }
     } else {
-      if (this.anim === 'IDLE_SIT' && !this.config.reducedMotion) {
+      if (
+        (this.anim === 'IDLE_SIT' || this.anim === 'LOAF') &&
+        !this.config.reducedMotion
+      ) {
         this.nextEarTwitchMs -= clampedDt;
       }
       const def = MOCHI_ANIMS[this.anim];
@@ -1192,6 +1297,7 @@ export class MochiPetEngine {
             boredom: this.needs.boredom,
             lastFedAt: nowMs,
           });
+          this.postMealPurr = true;
           this.setAnim('PURR', 2200);
           this.fx = {
             key: 'heart',
@@ -1199,6 +1305,7 @@ export class MochiPetEngine {
             persistent: false,
           };
           this.playSfx('purr');
+          this.maybeShowMicroBubble('bowl_finish', nowMs);
         }
       } else if (this.stateElapsedMs >= this.stateDurationMs) {
         this.droppedTreat = null;
@@ -1400,7 +1507,12 @@ export class MochiPetEngine {
         }
         break;
       case 'YAWN':
-        this.setAnim('IDLE_SIT');
+        if (this.pendingSleepAfterYawn) {
+          this.pendingSleepAfterYawn = false;
+          this.setAnim('LIE_DOWN');
+        } else {
+          this.setAnim('IDLE_SIT');
+        }
         break;
       case 'ROLL_OVER':
         this.setAnim('BELLY_UP');
@@ -1493,8 +1605,22 @@ export class MochiPetEngine {
       return;
     }
 
-    // Natural idle sleep: energy < 15 OR user idle >= 5 minutes (300_000 ms)
+    // Pre-nap yawn: energy < 22 or approaching 5m idle (IDLE_SLEEP_MS - 10s) -> YAWN -> LIE_DOWN -> CURL_SLEEP
     const idleMs = nowMs - this.lastUserActivityMs;
+    if (
+      this.anim !== 'CURL_SLEEP' &&
+      !this.preNapYawnPlayed &&
+      !this.config.reducedMotion &&
+      (this.needs.energy < 22 || idleMs >= IDLE_SLEEP_MS - 10_000)
+    ) {
+      this.walkTargetX = null;
+      this.preNapYawnPlayed = true;
+      this.pendingSleepAfterYawn = true;
+      this.setAnim('YAWN');
+      return;
+    }
+
+    // Natural idle sleep: energy < 15 OR user idle >= 5 minutes (300_000 ms)
     if (
       this.anim !== 'CURL_SLEEP' &&
       (this.needs.energy < 15 || idleMs >= IDLE_SLEEP_MS)
@@ -1507,8 +1633,23 @@ export class MochiPetEngine {
     // Wake naturally once rested if not manually napping & user is active
     if (this.anim === 'CURL_SLEEP') {
       if (!this.manualNap && this.needs.energy >= 95 && idleMs < IDLE_SLEEP_MS) {
+        this.preNapYawnPlayed = false;
+        this.pendingSleepAfterYawn = false;
         this.setAnim('WAKE_UP');
+        this.maybeShowMicroBubble('wake', nowMs);
       }
+      return;
+    }
+
+    // Active-import curiosity: periodically look up/right with HEAD_TILT while a background import runs
+    if (
+      this.activeImportPending &&
+      (this.anim === 'IDLE_SIT' || this.anim === 'LOAF') &&
+      nowMs >= this.importLookCooldownUntilMs
+    ) {
+      this.importLookCooldownUntilMs = nowMs + 6_500;
+      this.dir = 1;
+      this.setAnim('CURIOUS_LOOK', 1_800);
       return;
     }
 
@@ -1529,9 +1670,9 @@ export class MochiPetEngine {
       }
     }
 
-    // Occasional ambient EAR_TWITCH micro-clip during IDLE_SIT
+    // Occasional ambient EAR_TWITCH micro-clip during IDLE_SIT and LOAF every 5.5-12s
     if (
-      this.anim === 'IDLE_SIT' &&
+      (this.anim === 'IDLE_SIT' || this.anim === 'LOAF') &&
       !this.config.reducedMotion &&
       this.earTwitchRemainingMs <= 0 &&
       this.nextEarTwitchMs <= 0
@@ -1539,7 +1680,7 @@ export class MochiPetEngine {
       const earClip = PERSIAN_CLIPS.EAR_TWITCH;
       this.earTwitchRemainingMs = earClip.frames.length * earClip.frameDurationMs;
       this.nextEarTwitchMs = 5500 + this.rng() * 6500;
-      this.frameIndex = 0;
+      this.frameIndex = this.anim === 'LOAF' ? 2 : 0;
       this.frameElapsedMs = 0;
       return;
     }
@@ -1565,6 +1706,13 @@ export class MochiPetEngine {
     }
 
     if (this.anim === 'PURR') {
+      if (this.postMealPurr) {
+        this.postMealPurr = false;
+        if (this.rng() < 0.5) {
+          this.setAnim('GROOM', Math.round(3000 + this.rng() * 1000));
+          return;
+        }
+      }
       if (this.rng() < 0.3) {
         this.setAnim('KNEAD');
       } else {
@@ -1584,14 +1732,56 @@ export class MochiPetEngine {
       return;
     }
 
+    // Post-loaf stretch: leaving a LOAF longer than 10s has 35% chance to play WAKE_STRETCH
+    if (
+      this.anim === 'LOAF' &&
+      this.stateElapsedMs > 10_000 &&
+      !this.config.reducedMotion &&
+      this.rng() < 0.35
+    ) {
+      this.setAnim('WAKE_STRETCH');
+      return;
+    }
+
     // From IDLE_SIT or LOAF, pick next cozy or roaming state
-    this.chooseNextAutonomousState(localHour);
+    this.chooseNextAutonomousState(localHour, nowMs);
   }
 
-  private chooseNextAutonomousState(localHour: number): void {
+  private chooseNextAutonomousState(localHour: number, nowMs: number): void {
     const lateNight = isLateNightHour(localHour);
     const canRoam = !this.config.stayHere && !this.config.reducedMotion;
+    const isTypingCalm =
+      this.lastKeydownAtMs > 0 && nowMs - this.lastKeydownAtMs < TYPING_CALM_WINDOW_MS;
     const roll = this.rng();
+
+    // Typing-calm posture bias: stay cozy (LOAF / IDLE_SIT / GROOM) while Aris is actively typing
+    if (isTypingCalm) {
+      if (roll < 0.48) {
+        this.setAnim('LOAF');
+      } else if (roll < 0.80) {
+        this.setAnim('IDLE_SIT');
+      } else {
+        this.setAnim('GROOM');
+      }
+      return;
+    }
+
+    // Hyper-mode playful pounce: CROUCH (POUNCE_WIGGLE ~700ms) -> POUNCE inside rest bounds
+    if (
+      canRoam &&
+      this.config.activityLevel === 'hyper' &&
+      this.needs.boredom > 60 &&
+      this.needs.energy > 45 &&
+      nowMs >= this.pounceCooldownUntilMs
+    ) {
+      this.pounceCooldownUntilMs = nowMs + POUNCE_COOLDOWN_MS;
+      const [restMin, restMax] = this.getPreferredRestBounds();
+      const target = Math.round(restMin + this.rng() * (restMax - restMin));
+      this.dir = target >= this.x ? 1 : -1;
+      this.pounceTargetX = target;
+      this.setAnim('CROUCH', 700);
+      return;
+    }
 
     // High boredom encourages a stroll if allowed
     if (canRoam && this.needs.boredom > 72 && this.needs.energy > 30) {
@@ -1600,13 +1790,18 @@ export class MochiPetEngine {
     }
 
     if (lateNight) {
-      // Late-night study room: higher weight for cozy LOAF / IDLE_SIT
-      if (roll < 0.55) {
+      // Late-night cozy weights (23:00-07:00):
+      // LOAF 38%, IDLE_SIT 22%, GROOM 14%, YAWN 10%, WAKE_STRETCH 6%, slow WALK 10%
+      if (roll < 0.38) {
         this.setAnim('LOAF');
-      } else if (roll < 0.83) {
+      } else if (roll < 0.60) {
         this.setAnim('IDLE_SIT');
-      } else if (roll < 0.90) {
+      } else if (roll < 0.74) {
         this.setAnim('GROOM');
+      } else if (roll < 0.84) {
+        this.setAnim('YAWN');
+      } else if (roll < 0.90) {
+        this.setAnim(this.config.reducedMotion ? 'LOAF' : 'WAKE_STRETCH');
       } else if (canRoam) {
         this.startAutonomousWalk(false);
       } else {
@@ -1615,22 +1810,37 @@ export class MochiPetEngine {
       return;
     }
 
-    // Daytime / evening study room
-    const walkCutoff =
-      this.config.activityLevel === 'hyper'
-        ? 0.55
-        : this.config.activityLevel === 'lazy'
-          ? 0.18
-          : 0.36;
-
-    if (canRoam && roll < walkCutoff) {
-      this.startAutonomousWalk(this.config.activityLevel === 'hyper' && this.rng() < 0.35);
-    } else if (roll < walkCutoff + 0.32) {
+    // Daytime / evening expanded weights:
+    // WALK 24%, TROT 6%, IDLE_SIT 20%, LOAF 16%, GROOM 14%, CURIOUS_LOOK 8%,
+    // WAKE_STRETCH 6%, YAWN 3%, KNEAD 3% (when affection < 35)
+    if (roll < 0.24) {
+      if (canRoam) {
+        this.startAutonomousWalk(false);
+      } else {
+        this.setAnim('IDLE_SIT');
+      }
+    } else if (roll < 0.30) {
+      if (canRoam) {
+        this.startAutonomousWalk(true);
+      } else {
+        this.setAnim('IDLE_SIT');
+      }
+    } else if (roll < 0.50) {
       this.setAnim('IDLE_SIT');
-    } else if (roll < walkCutoff + 0.52) {
+    } else if (roll < 0.66) {
       this.setAnim('LOAF');
-    } else {
+    } else if (roll < 0.80) {
       this.setAnim('GROOM');
+    } else if (roll < 0.88) {
+      this.setAnim('CURIOUS_LOOK');
+    } else if (roll < 0.94) {
+      this.setAnim(this.config.reducedMotion ? 'IDLE_SIT' : 'WAKE_STRETCH');
+    } else if (roll < 0.97) {
+      this.setAnim('YAWN');
+    } else if (this.needs.affection < 35) {
+      this.setAnim('KNEAD');
+    } else {
+      this.setAnim('IDLE_SIT');
     }
   }
 
@@ -1710,10 +1920,14 @@ export class MochiPetEngine {
         this.triggerReaction('jump_joy', undefined, 1600);
       }),
       bus.on('doc:imported', () => {
-        // Turn curiously toward center of ledge and play brief startled alert
         const center = this.config.viewportWidth / 2;
         this.dir = center >= this.x ? 1 : -1;
-        this.triggerReaction('alert', undefined, 1600);
+        this.triggerReaction('jump_joy', undefined, 1600);
+      }),
+      bus.on('library:chapters-synced', () => {
+        const center = this.config.viewportWidth / 2;
+        this.dir = center >= this.x ? 1 : -1;
+        this.triggerReaction('jump_joy', undefined, 1600);
       }),
       bus.on('note:tidied', () => {
         this.triggerReaction('purr', undefined, 2400);

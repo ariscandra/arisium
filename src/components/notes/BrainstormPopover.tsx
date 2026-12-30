@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Copy, Sparkles, X } from 'lucide-react';
+import { ArrowUpRight, Check, Copy, Sparkles, X } from 'lucide-react';
 import { copyTextToClipboard } from '@/components/desk/pin-utils';
 import {
   BRAINSTORM_GOALS,
@@ -43,6 +43,7 @@ function BrainstormPopoverInner({
   const { toast } = useToast();
   const panelRef = useRef<HTMLDivElement>(null);
   const refineAbortRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const hasSelection = selection.trim().length > 0;
   const [goal, setGoal] = useState<BrainstormGoal>('deep_dive');
@@ -56,6 +57,9 @@ function BrainstormPopoverInner({
   const [refining, setRefining] = useState(false);
   const [manualDraft, setManualDraft] = useState<string | null>(null);
   const [refineNote, setRefineNote] = useState<string | null>(null);
+  const [copiedTarget, setCopiedTarget] = useState<'prompt' | 'antigravity' | null>(
+    null,
+  );
 
   useEffect(() => {
     const syncOnline = () => setIsOnline(navigator.onLine);
@@ -65,6 +69,10 @@ function BrainstormPopoverInner({
       window.removeEventListener('online', syncOnline);
       window.removeEventListener('offline', syncOnline);
       refineAbortRef.current?.abort();
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -170,8 +178,20 @@ function BrainstormPopoverInner({
     }
   };
 
+  const triggerCopied = (target: 'prompt' | 'antigravity') => {
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+    }
+    setCopiedTarget(target);
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedTarget(null);
+    }, 1500);
+  };
+
   const handleCopyPrompt = async () => {
     const ok = await copyTextToClipboard(activePrompt);
+    if (ok) triggerCopied('prompt');
     await onSavePrompt(activePrompt);
     toast({
       message: ok
@@ -201,6 +221,7 @@ function BrainstormPopoverInner({
       tags,
     });
     const ok = await copyTextToClipboard(wrapped);
+    if (ok) triggerCopied('antigravity');
     await onSavePrompt(activePrompt);
     toast({
       message: ok
@@ -215,7 +236,10 @@ function BrainstormPopoverInner({
       ref={panelRef}
       role="dialog"
       aria-label="Brainstorm prompt builder"
-      style={{ width: 'min(480px, calc(100vw - 32px))' }}
+      style={{
+        width: 'min(544px, calc(100vw - 32px))',
+        transformOrigin: 'top right',
+      }}
       className="popover fixed top-[48px] right-4 z-[var(--z-popover)] rounded-[10px] border border-[var(--border-default)] bg-[var(--bg-elevated)] p-4 shadow-[0_16px_40px_rgba(4,7,13,0.62)]"
     >
       <div className="flex items-center justify-between gap-2">
@@ -238,7 +262,7 @@ function BrainstormPopoverInner({
       </div>
 
       <div className="mt-3 space-y-2">
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 sm:flex-nowrap">
           {BRAINSTORM_GOALS.map((option) => {
             const active = goal === option.id;
             return (
@@ -246,7 +270,7 @@ function BrainstormPopoverInner({
                 key={option.id}
                 type="button"
                 onClick={() => handleGoalChange(option.id)}
-                className={`rounded-[5px] border px-2.5 py-1 text-[12px] font-medium transition-colors duration-[100ms] ${
+                className={`rounded-[5px] border px-2.5 py-1 text-[12px] font-medium whitespace-nowrap transition-colors duration-[100ms] ${
                   active
                     ? 'border-[var(--border-warm)] bg-[var(--accent-lamp-soft)] text-[var(--accent-lamp)]'
                     : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)]'
@@ -290,7 +314,7 @@ function BrainstormPopoverInner({
             disabled={!hasSelection}
             onClick={() => handleScopeChange('selection')}
             title={hasSelection ? 'Use highlighted text' : 'Select text in note first'}
-            className={`rounded-[4px] px-2.5 text-[11.5px] font-medium transition-colors duration-[100ms] disabled:cursor-default disabled:opacity-40 ${
+            className={`rounded-[4px] px-2.5 text-[11.5px] font-medium whitespace-nowrap transition-colors duration-[100ms] disabled:cursor-default disabled:text-[var(--ink-muted)]/60 ${
               scope === 'selection' && hasSelection
                 ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)]'
                 : 'text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]'
@@ -305,7 +329,7 @@ function BrainstormPopoverInner({
           disabled={!isOnline || refining}
           onClick={() => void handleRefine()}
           title={isOnline ? 'Refine prompt formatting with Mochi' : 'Offline · local prompt ready'}
-          className="inline-flex h-[28px] items-center gap-1 rounded-[6px] border border-[var(--border-subtle)] px-2.5 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors duration-[100ms] hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:opacity-45"
+          className="inline-flex h-[28px] items-center gap-1 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-medium whitespace-nowrap text-[var(--ink-secondary)] transition-colors duration-[100ms] hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:border-[var(--border-subtle)] disabled:text-[var(--ink-muted)]"
         >
           <Sparkles
             size={12}
@@ -323,39 +347,92 @@ function BrainstormPopoverInner({
           aria-label="Editable brainstorm prompt"
           value={activePrompt}
           onChange={(e) => setManualDraft(e.target.value)}
-          className="h-[196px] max-h-[220px] w-full resize-y rounded-[7px] border border-[var(--border-default)] bg-[var(--bg-inset)] p-3 font-mono text-[13px] leading-[1.55] text-[var(--ink-primary)] [tab-size:2] focus:border-[var(--border-focus)] focus:outline-none"
+          className="h-[clamp(208px,32dvh,280px)] w-full resize-none rounded-[7px] border border-[var(--border-default)] bg-[var(--bg-inset)] p-3 font-mono text-[12.5px] leading-[1.55] text-[var(--ink-primary)] [tab-size:2] focus:border-[var(--border-focus)] focus:outline-none"
         />
         {refineNote ? (
           <p className="mt-1 text-[11.5px] text-[var(--state-warn)]">{refineNote}</p>
         ) : null}
       </div>
 
-      <div className="mt-3 flex flex-wrap items-center gap-2">
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => void handleCopyPrompt()}
-          className="inline-flex h-8 items-center gap-1.5 rounded-[6px] bg-[var(--accent-lamp)] px-3 text-[12.5px] font-semibold text-[var(--ink-on-lamp)] transition-[background-color,transform] duration-[110ms] hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
+          className={`inline-flex h-8 cursor-pointer items-center rounded-[6px] border px-3 text-[12.5px] font-semibold whitespace-nowrap transition-[background-color,border-color,color,transform] duration-[110ms] active:scale-[0.97] ${
+            copiedTarget === 'prompt'
+              ? 'border-[var(--state-success)]/40 bg-[var(--bg-surface)] text-[var(--ink-primary)]'
+              : 'border-transparent bg-[var(--accent-lamp)] text-[var(--ink-on-lamp)] hover:bg-[var(--accent-lamp-hover)]'
+          }`}
         >
-          <Copy size={13} strokeWidth={2} aria-hidden="true" />
-          <span>Copy prompt</span>
+          <span className="inline-grid items-center">
+            <span
+              className={`col-start-1 row-start-1 inline-flex items-center justify-center gap-1.5 ${
+                copiedTarget === 'prompt' ? 'invisible' : ''
+              }`}
+            >
+              <Copy size={13} strokeWidth={2} aria-hidden="true" />
+              <span>Copy prompt</span>
+            </span>
+            <span
+              className={`col-start-1 row-start-1 inline-flex items-center justify-center gap-1.5 ${
+                copiedTarget === 'prompt' ? '' : 'invisible'
+              }`}
+            >
+              <Check
+                size={13}
+                strokeWidth={2.2}
+                className="text-[var(--state-success)]"
+                aria-hidden="true"
+              />
+              <span>Copied</span>
+            </span>
+          </span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => void handleOpenClaude()}
-          className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors duration-[110ms] hover:border-[var(--border-warm)] hover:bg-[var(--bg-desk)]"
-        >
-          <span>Open in Claude</span>
-          <ArrowUpRight size={13} strokeWidth={1.75} aria-hidden="true" />
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleOpenClaude()}
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[12.5px] font-medium whitespace-nowrap text-[var(--ink-primary)] transition-colors duration-[110ms] hover:border-[var(--border-warm)] hover:bg-[var(--bg-desk)] active:scale-[0.97]"
+          >
+            <span>Open in Claude</span>
+            <ArrowUpRight size={13} strokeWidth={1.75} aria-hidden="true" />
+          </button>
 
-        <button
-          type="button"
-          onClick={() => void handleCopyAntigravity()}
-          className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-[var(--border-subtle)] bg-transparent px-3 text-[12.5px] font-medium text-[var(--ink-secondary)] transition-colors duration-[110ms] hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
-        >
-          <span>Copy for Antigravity</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => void handleCopyAntigravity()}
+            className={`inline-flex h-8 cursor-pointer items-center rounded-[6px] border bg-[var(--bg-surface)] px-3 text-[12.5px] font-medium whitespace-nowrap transition-colors duration-[110ms] active:scale-[0.97] ${
+              copiedTarget === 'antigravity'
+                ? 'border-[var(--state-success)]/40 text-[var(--ink-primary)]'
+                : 'border-[var(--border-default)] text-[var(--ink-secondary)] hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)]'
+            }`}
+          >
+            <span className="inline-grid items-center">
+              <span
+                className={`col-start-1 row-start-1 inline-flex items-center justify-center gap-1.5 ${
+                  copiedTarget === 'antigravity' ? 'invisible' : ''
+                }`}
+              >
+                <Copy size={13} strokeWidth={1.75} aria-hidden="true" />
+                <span>Copy for Antigravity</span>
+              </span>
+              <span
+                className={`col-start-1 row-start-1 inline-flex items-center justify-center gap-1.5 ${
+                  copiedTarget === 'antigravity' ? '' : 'invisible'
+                }`}
+              >
+                <Check
+                  size={13}
+                  strokeWidth={2.2}
+                  className="text-[var(--state-success)]"
+                  aria-hidden="true"
+                />
+                <span>Copied</span>
+              </span>
+            </span>
+          </button>
+        </div>
       </div>
     </div>
   );

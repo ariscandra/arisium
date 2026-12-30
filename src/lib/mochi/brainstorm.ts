@@ -88,6 +88,15 @@ function normalizeTags(tags: string[]): string[] {
     .filter(Boolean);
 }
 
+export function stripDuplicateLeadingH1(body: string, cleanTitle: string): string {
+  const trimmed = body.trimStart();
+  const match = trimmed.match(/^#\s+(.+?)\s*#*(?:\r?\n|$)/);
+  if (!match) return body;
+  const heading = match[1].trim().toLowerCase();
+  if (heading !== cleanTitle.trim().toLowerCase()) return body;
+  return trimmed.slice(match[0].length).replace(/^\r?\n+/, '');
+}
+
 export function buildBrainstormPrompt(input: BuildBrainstormPromptInput): string {
   const cleanTitle = input.title.trim() || 'Untitled note';
   const cleanTags = normalizeTags(input.tags);
@@ -100,7 +109,7 @@ export function buildBrainstormPrompt(input: BuildBrainstormPromptInput): string
   const body =
     input.scope === 'selection' && selected.length > 0
       ? selected
-      : input.content.trim();
+      : stripDuplicateLeadingH1(input.content.trim(), cleanTitle);
 
   const goalMeta =
     BRAINSTORM_GOALS.find((option) => option.id === input.goal) ??

@@ -3,16 +3,20 @@
 import { Command } from 'cmdk';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
+  BellOff,
   BookOpen,
   CheckSquare,
+  CloudRain,
   Columns3,
   ExternalLink,
   FileText,
+  Fish,
   Globe,
   Keyboard,
   LayoutGrid,
   MessageSquare,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   Upload,
@@ -26,6 +30,14 @@ import { GlideHighlightList } from '@/components/ui/GlideHighlightList';
 import { db } from '@/lib/db/dexie';
 import { mutateLocal } from '@/lib/db/mutations';
 import { formatShortcut, useIsMac } from '@/lib/hooks/use-hotkey';
+import { useToast } from '@/lib/hooks/use-toast';
+import {
+  checkBookForUpdatesNow,
+  enqueueAutoChecksForLibrary,
+  isAo3BackoffActive,
+  isEligibleAo3Url,
+  selectAutoCheckCandidates,
+} from '@/lib/import/chapter-sync';
 import { workspaceBus } from '@/lib/mochi/events';
 import {
   buildSearchUrl,
@@ -33,7 +45,11 @@ import {
   parseSearchInput,
 } from '@/lib/search/engines';
 import { isSafeHttpUrl } from '@/lib/sync/schemas';
-import type { PinnedSite, SearchEngineId } from '@/lib/types';
+import {
+  createDefaultMochiState,
+  type PinnedSite,
+  type SearchEngineId,
+} from '@/lib/types';
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -49,6 +65,7 @@ const GROUP_CLASS =
 export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const router = useRouter();
   const isMac = useIsMac();
+  const { toast } = useToast();
   const { openShortcutSheet } = useWorkspaceOverlays();
   const [search, setSearch] = useState('');
 
@@ -95,8 +112,15 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         )
       : null;
 
+  const allDocuments = indexData?.documents ?? [];
+  const resumeDoc =
+    allDocuments.find(
+      (doc) => doc.scrollProgress > 0 || doc.currentChapterIndex > 0,
+    ) ?? null;
+  const quietStudyMode = !(indexData?.mochiState?.proactiveNudgesEnabled ?? true);
+
   const pins = indexData?.pins.slice(0, maxPerGroup) ?? [];
-  const documents = indexData?.documents.slice(0, maxPerGroup) ?? [];
+  const documents = allDocuments.slice(0, maxPerGroup);
   const notes = indexData?.notes.slice(0, maxPerGroup) ?? [];
   const tasks = indexData?.tasks.slice(0, maxPerGroup) ?? [];
 
@@ -111,6 +135,83 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     setSearch('');
     onOpenChange(false);
     action();
+  };
+
+  const handleToggleQuietStudy = () => {
+    const nextQuiet = !quietStudyMode;
+    runAndClose(() => {
+      void mutateLocal('mochiState', 'singleton', (prev, now) => {
+        const base = prev ?? createDefaultMochiState(now);
+        return {
+          ...base,
+          proactiveNudgesEnabled: !nextQuiet,
+          updatedAt: now,
+        };
+      });
+      toast({
+        message: nextQuiet
+          ? 'Quiet study mode enabled.'
+          : 'Quiet study mode disabled.',
+        durationMs: 2800,
+      });
+    });
+  };
+
+  const handleToggleAmbientRain = () => {
+    // Dispatch synchronously inside the user-gesture handler for Web Audio activation
+    window.dispatchEvent(new CustomEvent('arisium:toggle-rain'));
+    setSearch('');
+    onOpenChange(false);
+  };
+
+  const handleCheckAo3Updates = () => {
+    const ao3Docs = allDocuments.filter((doc) => isEligibleAo3Url(doc.sourceUrl));
+    runAndClose(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        toast({
+          message: 'Offline. Chapter checks resume when online.',
+          tone: 'warn',
+        });
+        return;
+      }
+      if (isAo3BackoffActive()) {
+        toast({
+          message: 'AO3 is rate-limiting right now. Try again in 15 min.',
+          tone: 'warn',
+        });
+        return;
+      }
+      if (ao3Docs.length === 0) {
+        toast({ message: 'No AO3 works in your library.' });
+        return;
+      }
+      const candidates = selectAutoCheckCandidates(ao3Docs);
+      if (candidates.length > 0) {
+        enqueueAutoChecksForLibrary(ao3Docs);
+        toast({
+          message: `Checking ${candidates.length} AO3 ${
+            candidates.length === 1 ? 'work' : 'works'
+          } for updates.`,
+        });
+        return;
+      }
+      const target = ao3Docs[0];
+      void checkBookForUpdatesNow(target.id).then((result) => {
+        toast({
+          message:
+            result.status === 'synced'
+              ? `"${target.title}": ${result.message}`
+              : result.message,
+          tone:
+            result.status === 'synced'
+              ? 'success'
+              : result.status === 'error' || result.status === 'rate_limited'
+                ? 'warn'
+                : 'default',
+          durationMs: 4500,
+        });
+      });
+    });
   };
 
   const handleOpenPin = (pin: PinnedSite) => {
@@ -209,6 +310,38 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         </Command.Empty>
 
         <Command.Group heading="ACTIONS" className={GROUP_CLASS}>
+          {resumeDoc ? (
+            <Command.Item
+              data-glide-item
+              value={`Continue reading ${resumeDoc.title} action`}
+              keywords={['resume', 'book', 'reader', 'chapter', 'library']}
+              onSelect={() =>
+                runAndClose(() => router.push(`/library/${resumeDoc.id}/read`))
+              }
+              className={ITEM_CLASS}
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                <BookOpen
+                  size={14}
+                  strokeWidth={1.75}
+                  className="shrink-0 text-[var(--accent-lamp)]"
+                  aria-hidden="true"
+                />
+                <span className="truncate">
+                  Continue reading: {resumeDoc.title}
+                </span>
+              </span>
+              <span className="tnum shrink-0 font-mono text-[11px] text-[var(--ink-muted)]">
+                Ch.{' '}
+                {Math.min(
+                  Math.max(1, resumeDoc.chapterCount),
+                  resumeDoc.currentChapterIndex + 1,
+                )}{' '}
+                · {Math.round(Math.max(0, Math.min(1, resumeDoc.scrollProgress)) * 100)}%
+              </span>
+            </Command.Item>
+          ) : null}
+
           <Command.Item
             data-glide-item
             value="New note action"
@@ -286,6 +419,88 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
 
           <Command.Item
             data-glide-item
+            value="Feed Mochi action"
+            keywords={['treat', 'cat', 'pet', 'fish', 'snack', 'bowl']}
+            onSelect={() =>
+              runAndClose(() =>
+                workspaceBus.emit('mochi:feed-treat', { source: 'button' }),
+              )
+            }
+            className={ITEM_CLASS}
+          >
+            <span className="flex items-center gap-2.5">
+              <Fish
+                size={14}
+                strokeWidth={1.75}
+                className="text-[var(--accent-lamp)]"
+                aria-hidden="true"
+              />
+              <span>Feed Mochi</span>
+            </span>
+          </Command.Item>
+
+          <Command.Item
+            data-glide-item
+            value="Toggle quiet study mode action"
+            keywords={['mochi', 'mute', 'nudges', 'bubbles', 'focus', 'silent']}
+            onSelect={handleToggleQuietStudy}
+            className={ITEM_CLASS}
+          >
+            <span className="flex items-center gap-2.5">
+              <BellOff
+                size={14}
+                strokeWidth={1.75}
+                className="text-[var(--ink-muted)]"
+                aria-hidden="true"
+              />
+              <span>Toggle quiet study mode</span>
+            </span>
+            <span className="tnum shrink-0 font-mono text-[11px] text-[var(--ink-muted)]">
+              {quietStudyMode ? 'On' : 'Off'}
+            </span>
+          </Command.Item>
+
+          <Command.Item
+            data-glide-item
+            value="Toggle ambient rain action"
+            keywords={['sound', 'audio', 'soundscape', 'weather', 'noise']}
+            onSelect={handleToggleAmbientRain}
+            className={ITEM_CLASS}
+          >
+            <span className="flex items-center gap-2.5">
+              <CloudRain
+                size={14}
+                strokeWidth={1.75}
+                className="text-[var(--ink-muted)]"
+                aria-hidden="true"
+              />
+              <span>Toggle ambient rain</span>
+            </span>
+            <kbd className="tnum font-mono text-[11px] text-[var(--ink-muted)]">
+              {formatShortcut('alt+r', isMac)}
+            </kbd>
+          </Command.Item>
+
+          <Command.Item
+            data-glide-item
+            value="Check AO3 chapters for updates action"
+            keywords={['sync', 'library', 'fanfic', 'chapters', 'refresh']}
+            onSelect={handleCheckAo3Updates}
+            className={ITEM_CLASS}
+          >
+            <span className="flex items-center gap-2.5">
+              <RefreshCw
+                size={14}
+                strokeWidth={1.75}
+                className="text-[var(--ink-muted)]"
+                aria-hidden="true"
+              />
+              <span>Check AO3 chapters for updates</span>
+            </span>
+          </Command.Item>
+
+          <Command.Item
+            data-glide-item
             value="Shortcut sheet action"
             keywords={['keyboard', 'hotkeys', 'keys', 'help']}
             onSelect={() => runAndClose(openShortcutSheet)}
@@ -311,6 +526,9 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
               <LayoutGrid size={14} strokeWidth={1.75} className="text-[var(--ink-muted)]" aria-hidden="true" />
               <span>Study desk</span>
             </span>
+            <span className="tnum shrink-0 font-mono text-[11px] text-[var(--ink-muted)]">
+              G then D
+            </span>
           </Command.Item>
 
           <Command.Item
@@ -323,6 +541,9 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
             <span className="flex items-center gap-2.5">
               <BookOpen size={14} strokeWidth={1.75} className="text-[var(--ink-muted)]" aria-hidden="true" />
               <span>Reading library</span>
+            </span>
+            <span className="tnum shrink-0 font-mono text-[11px] text-[var(--ink-muted)]">
+              G then L
             </span>
           </Command.Item>
 
@@ -337,6 +558,9 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
               <FileText size={14} strokeWidth={1.75} className="text-[var(--ink-muted)]" aria-hidden="true" />
               <span>Notes studio</span>
             </span>
+            <span className="tnum shrink-0 font-mono text-[11px] text-[var(--ink-muted)]">
+              G then N
+            </span>
           </Command.Item>
 
           <Command.Item
@@ -349,6 +573,9 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
             <span className="flex items-center gap-2.5">
               <Columns3 size={14} strokeWidth={1.75} className="text-[var(--ink-muted)]" aria-hidden="true" />
               <span>Study board</span>
+            </span>
+            <span className="tnum shrink-0 font-mono text-[11px] text-[var(--ink-muted)]">
+              G then B
             </span>
           </Command.Item>
 

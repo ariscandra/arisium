@@ -2,35 +2,18 @@ import DOMPurify from 'dompurify';
 import { Marked } from 'marked';
 import TurndownService from 'turndown';
 import { gfm } from 'turndown-plugin-gfm';
+import {
+  COVER_ACCENTS,
+  COVER_ACCENT_HEX,
+  getCoverColors,
+  type CoverAccent,
+} from '@/lib/library/cover-utils';
 import type { DocumentChapter, LibraryItem } from '@/lib/types';
+
+export { COVER_ACCENTS, COVER_ACCENT_HEX, getCoverColors, type CoverAccent };
 
 export interface SanitizerInstance {
   sanitize: (dirty: string, config?: Record<string, unknown>) => string;
-}
-
-export const COVER_ACCENTS = [
-  'indigo',
-  'sage',
-  'oxblood',
-  'ochre',
-  'teal',
-  'plum',
-] as const;
-
-export type CoverAccent = (typeof COVER_ACCENTS)[number];
-
-export const COVER_ACCENT_HEX: Record<CoverAccent, { body: string; spine: string; label: string }> = {
-  indigo: { body: '#384868', spine: '#28344C', label: 'Indigo' },
-  sage: { body: '#476657', spine: '#344B40', label: 'Sage' },
-  oxblood: { body: '#6D3A42', spine: '#502930', label: 'Oxblood' },
-  ochre: { body: '#7A5B30', spine: '#594222', label: 'Ochre' },
-  teal: { body: '#365B65', spine: '#264149', label: 'Teal' },
-  plum: { body: '#554263', spine: '#3D2F48', label: 'Plum' },
-};
-
-export function getCoverColors(accent: string): { body: string; spine: string } {
-  const key = accent as CoverAccent;
-  return COVER_ACCENT_HEX[key] ?? COVER_ACCENT_HEX.indigo;
 }
 
 const FORBID_TAGS = [
@@ -257,6 +240,26 @@ export function formatWordCount(words: number): string {
     return `${k >= 100 ? Math.round(k) : k.toFixed(1).replace(/\.0$/, '')}k words`;
   }
   return `${n.toLocaleString('en-US')} ${n === 1 ? 'word' : 'words'}`;
+}
+
+export function formatReadingTime(
+  wordCount: number,
+  remainingRatio = 1,
+  wpm = 240,
+): string {
+  const safeWords = Math.max(0, Number.isFinite(wordCount) ? wordCount : 0);
+  const safeRatio = Math.min(
+    1,
+    Math.max(0, Number.isFinite(remainingRatio) ? remainingRatio : 1),
+  );
+  const safeWpm = Number.isFinite(wpm) && wpm > 0 ? wpm : 240;
+  const effectiveWords = safeWords * safeRatio;
+  if (effectiveWords <= 0) return '0 min';
+  const totalMinutes = Math.max(1, Math.round(effectiveWords / safeWpm));
+  if (totalMinutes < 60) return `${totalMinutes} min`;
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return mins === 0 ? `${hours}h` : `${hours}h ${mins}m`;
 }
 
 export function buildMarkdownExport(

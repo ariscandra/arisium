@@ -2,6 +2,10 @@ import * as cheerio from 'cheerio';
 import type { AnyNode, Element as DomElement } from 'domhandler';
 import TurndownService from 'turndown';
 import { gfm } from 'turndown-plugin-gfm';
+import {
+  COVER_ACCENTS,
+  pickRandomCoverAccent,
+} from '@/lib/library/cover-utils';
 
 export interface ServerImportedChapter {
   title: string;
@@ -21,14 +25,7 @@ export interface ParsedServerHtmlResult {
   chapters: ServerImportedChapter[];
 }
 
-export const SERVER_COVER_ACCENTS = [
-  'indigo',
-  'sage',
-  'oxblood',
-  'ochre',
-  'teal',
-  'plum',
-] as const;
+export const SERVER_COVER_ACCENTS = COVER_ACCENTS;
 
 const ALLOWED_TAGS = new Set([
   'h1',
@@ -128,12 +125,108 @@ export function countWords(text: string): number {
   return trimmed.split(/\s+/).filter(Boolean).length;
 }
 
-export function pickCoverAccent(seed: string): string {
-  let hash = 0;
-  for (let i = 0; i < seed.length; i += 1) {
-    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+export function pickCoverAccent(
+  recentAccents?: readonly string[],
+  rng?: () => number,
+): string {
+  return pickRandomCoverAccent(recentAccents, rng);
+}
+
+const AO3_WORK_PATH_RE = /^\/works\/(\d+)(?:\/chapters\/\d+|\/navigate)?\/?$/;
+const AO3_CHAPTER_LINK_RE = /^\/works\/(\d+)\/chapters\/(\d+)(?:$|[/?#])/;
+
+export function isExactAo3Hostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === 'archiveofourown.org' || lower === 'www.archiveofourown.org';
+}
+
+export function extractAo3WorkId(rawUrl: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
   }
-  return SERVER_COVER_ACCENTS[Math.abs(hash) % SERVER_COVER_ACCENTS.length];
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return null;
+  }
+  if (!isExactAo3Hostname(parsed.hostname)) {
+    return null;
+  }
+  const match = parsed.pathname.match(AO3_WORK_PATH_RE);
+  return match ? match[1] : null;
+}
+
+export interface Ao3ChaptersMeta {
+  published: number;
+  expected: number | null;
+  isComplete: boolean;
+}
+
+export function parseAo3ChaptersMeta(html: string): Ao3ChaptersMeta | null {
+  const $ = cheerio.load(html);
+  const rawText = $('dd.chapters').first().text().replace(/\s+/g, ' ').trim();
+  if (!rawText) return null;
+  const match = rawText.match(/^(\d+)\s*\/\s*(\d+|\?)$/);
+  if (!match) return null;
+  const published = Number.parseInt(match[1], 10);
+  if (!Number.isFinite(published) || published < 1) return null;
+  if (match[2] === '?') {
+    return { published, expected: null, isComplete: false };
+  }
+  const expected = Number.parseInt(match[2], 10);
+  if (!Number.isFinite(expected) || expected < 1) {
+    return { published, expected: null, isComplete: false };
+  }
+  return {
+    published,
+    expected,
+    isComplete: published >= expected,
+  };
+}
+
+export interface Ao3NavigateChapterLink {
+  chapterId: string;
+  title: string;
+}
+
+export function parseAo3NavigateLinks(
+  html: string,
+  workId: string,
+): Ao3NavigateChapterLink[] {
+  const $ = cheerio.load(html);
+  const links: Ao3NavigateChapterLink[] = [];
+  const seen = new Set<string>();
+
+  $('ol.chapter.index.group li a[href*="/chapters/"]').each((_idx, el) => {
+    const rawHref = ($(el).attr('href') ?? '').trim();
+    if (!rawHref) return;
+
+    let pathPart = rawHref;
+    if (/^https?:\/\//i.test(rawHref)) {
+      try {
+        const parsed = new URL(rawHref);
+        if (!isExactAo3Hostname(parsed.hostname)) return;
+        pathPart = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+      } catch {
+        return;
+      }
+    }
+
+    const match = pathPart.match(AO3_CHAPTER_LINK_RE);
+    if (!match || match[1] !== workId) return;
+    const chapterId = match[2];
+    if (seen.has(chapterId)) return;
+    seen.add(chapterId);
+
+    const rawTitle = $(el).text().replace(/\s+/g, ' ').trim();
+    links.push({
+      chapterId,
+      title: rawTitle || `Chapter ${links.length + 1}`,
+    });
+  });
+
+  return links;
 }
 
 function cleanTitle(raw: string | null | undefined, fallback: string): string {
@@ -417,7 +510,7 @@ function extractAo3Metadata(
   return { title, author, summary, tags };
 }
 
-function extractAo3Chapters($: cheerio.CheerioAPI): ServerImportedChapter[] {
+export function extractAo3Chapters($: cheerio.CheerioAPI): ServerImportedChapter[] {
   const chapters: ServerImportedChapter[] = [];
 
   // Strategy 1: view_full_work div.chapter[id^="chapter-"]

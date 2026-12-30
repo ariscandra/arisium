@@ -27,6 +27,12 @@ function stripUserId<T extends { userId?: string }>(row: T): Omit<T, 'userId'> {
   return copy;
 }
 
+function isPostgresUniqueViolation(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const candidate = err as { code?: unknown; cause?: { code?: unknown } };
+  return candidate.code === '23505' || candidate.cause?.code === '23505';
+}
+
 export async function POST(request: Request) {
   const { session, error } = await requireOwnerSession();
   if (error) return error;
@@ -262,27 +268,88 @@ async function upsertEntityLww(
         };
       }
 
-      await db
-        .insert(documentChapters)
-        .values({ ...item, userId })
-        .onConflictDoUpdate({
-          target: documentChapters.id,
-          set: {
-            chapterIndex: item.chapterIndex,
-            title: item.title,
-            contentMarkdown: item.contentMarkdown,
-            rawSnapshot: item.rawSnapshot,
-            wordCount: item.wordCount,
-            scrollOffsetPx: item.scrollOffsetPx,
-            updatedAt: item.updatedAt,
-            deletedAt: item.deletedAt,
-          },
-          setWhere: and(
-            eq(documentChapters.userId, userId),
-            lte(documentChapters.updatedAt, item.updatedAt),
-          ),
-        });
-      return { status: 'accepted' };
+      const resolveExistingByDocIdx = async (): Promise<UpsertOutcome | null> => {
+        const [existingByDocIdx] = await db
+          .select()
+          .from(documentChapters)
+          .where(
+            and(
+              eq(documentChapters.documentId, item.documentId),
+              eq(documentChapters.chapterIndex, item.chapterIndex),
+            ),
+          )
+          .limit(1);
+
+        if (!existingByDocIdx) return null;
+        if (existingByDocIdx.userId !== userId) {
+          return { status: 'rejected', reason: 'Record belongs to another user' };
+        }
+        if (existingByDocIdx.updatedAt < item.updatedAt) {
+          const [updated] = await db
+            .update(documentChapters)
+            .set({
+              title: item.title,
+              contentMarkdown: item.contentMarkdown,
+              rawSnapshot: item.rawSnapshot,
+              wordCount: item.wordCount,
+              scrollOffsetPx: item.scrollOffsetPx,
+              updatedAt: item.updatedAt,
+              deletedAt: item.deletedAt,
+            })
+            .where(
+              and(
+                eq(documentChapters.id, existingByDocIdx.id),
+                eq(documentChapters.userId, userId),
+              ),
+            )
+            .returning();
+          return {
+            status: 'conflict',
+            serverRecord: stripUserId(
+              updated ?? existingByDocIdx,
+            ) as unknown as SyncEntityPayload,
+          };
+        }
+        return {
+          status: 'conflict',
+          serverRecord: stripUserId(existingByDocIdx) as unknown as SyncEntityPayload,
+        };
+      };
+
+      if (!existing) {
+        const docIdxOutcome = await resolveExistingByDocIdx();
+        if (docIdxOutcome) return docIdxOutcome;
+      }
+
+      try {
+        await db
+          .insert(documentChapters)
+          .values({ ...item, userId })
+          .onConflictDoUpdate({
+            target: documentChapters.id,
+            set: {
+              chapterIndex: item.chapterIndex,
+              title: item.title,
+              contentMarkdown: item.contentMarkdown,
+              rawSnapshot: item.rawSnapshot,
+              wordCount: item.wordCount,
+              scrollOffsetPx: item.scrollOffsetPx,
+              updatedAt: item.updatedAt,
+              deletedAt: item.deletedAt,
+            },
+            setWhere: and(
+              eq(documentChapters.userId, userId),
+              lte(documentChapters.updatedAt, item.updatedAt),
+            ),
+          });
+        return { status: 'accepted' };
+      } catch (err) {
+        if (isPostgresUniqueViolation(err)) {
+          const racedOutcome = await resolveExistingByDocIdx();
+          if (racedOutcome) return racedOutcome;
+        }
+        throw err;
+      }
     }
 
     case 'notes': {

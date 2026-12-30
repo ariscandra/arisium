@@ -1,7 +1,12 @@
 'use client';
 
 import { useSyncExternalStore } from 'react';
-import { saveImportedBook, type ImportedBook } from '@/lib/import';
+import {
+  getRecentCoverAccents,
+  saveImportedBook,
+  type ImportedBook,
+} from '@/lib/import';
+import { pickRandomCoverAccent } from '@/lib/library/cover-utils';
 import { workspaceBus } from '@/lib/mochi/events';
 import type { ToastItem } from '@/components/shell/SyncProvider';
 
@@ -135,7 +140,12 @@ export function startBackgroundUrlImport(rawUrl: string, pushToast: ToastFn): st
         return;
       }
 
-      const saved = await saveImportedBook(parsed);
+      const recentAccents = await getRecentCoverAccents(3);
+      const nextCoverAccent = pickRandomCoverAccent(recentAccents);
+      const saved = await saveImportedBook(
+        { ...parsed, coverAccent: nextCoverAccent },
+        { coverAccent: nextCoverAccent },
+      );
 
       workspaceBus.emit('doc:imported', {
         documentId: saved.id,
@@ -152,9 +162,11 @@ export function startBackgroundUrlImport(rawUrl: string, pushToast: ToastFn): st
         id: `import-done-${saved.id}`,
         message: `Imported "${saved.title}" (${countLabel}).`,
         tone: 'success',
-        durationMs: 7500,
-        actionLabel: 'Open reader',
-        actionHref: `/library/${saved.id}`,
+        durationMs: 7000,
+        actions: [
+          { label: 'View index', href: `/library/${saved.id}` },
+          { label: 'Read now', href: `/library/${saved.id}/read`, primary: true },
+        ],
       });
     } catch {
       pushToast({

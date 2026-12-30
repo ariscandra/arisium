@@ -29,6 +29,7 @@ export interface KanbanColumnProps {
   label: string;
   tasks: Task[];
   isDropTarget: boolean;
+  isBoardDragging?: boolean;
   isQuickAddOpen: boolean;
   focusedTaskId: string | null;
   pulsingTaskId: string | null;
@@ -52,6 +53,7 @@ export function KanbanColumn({
   label,
   tasks,
   isDropTarget,
+  isBoardDragging = false,
   isQuickAddOpen,
   focusedTaskId,
   pulsingTaskId,
@@ -172,7 +174,7 @@ export function KanbanColumn({
         data-column-id={columnId}
         className={`relative flex max-h-[calc(100dvh-160px)] w-full flex-col overflow-hidden rounded-[10px] border bg-[var(--bg-glass)] backdrop-blur-md transition-colors duration-150 ${
           isDropTarget
-            ? 'border-[var(--border-warm)]'
+            ? 'border-[var(--border-warm)] ring-1 ring-[rgba(242,184,102,0.2)]'
             : 'border-[var(--border-subtle)]'
         }`}
       >
@@ -221,13 +223,6 @@ export function KanbanColumn({
           data-lenis-prevent
           className="relative z-10 flex-1 space-y-2.5 overflow-y-auto px-3 pt-3 pb-[var(--bottom-safe-area)]"
         >
-          {isDropTarget && tasks.length > 0 ? (
-            <div
-              aria-hidden="true"
-              className="h-[2px] w-full rounded-full bg-[var(--accent-lamp)]"
-            />
-          ) : null}
-
           <SortableContext
             items={tasks.map((task) => task.id)}
             strategy={verticalListSortingStrategy}
@@ -239,6 +234,7 @@ export function KanbanColumn({
                   task={task}
                   isFocused={focusedTaskId === task.id}
                   isPulsing={pulsingTaskId === task.id}
+                  isBoardDragging={isBoardDragging}
                   onFocus={onFocusTask}
                   onOpenDetails={onOpenDetails}
                   onMoveTo={onMoveTask}

@@ -402,14 +402,37 @@ export class SyncEngine {
         }
 
         for (const conflict of result.conflicts) {
+          const table = getDomainTable(this.db, conflict.entity);
           const active = await this.db._outbox
             .where('[entity+entityId]')
             .equals([conflict.entity, conflict.entityId])
             .first();
+
+          if (
+            conflict.entity === 'documentChapters' &&
+            conflict.serverRecord.id !== conflict.entityId
+          ) {
+            await table.delete(conflict.entityId);
+            if (active) {
+              await this.db._outbox.delete(active.id);
+            }
+
+            const canonicalOutbox = await this.db._outbox
+              .where('[entity+entityId]')
+              .equals([conflict.entity, conflict.serverRecord.id])
+              .first();
+            if (
+              !canonicalOutbox ||
+              canonicalOutbox.payload.updatedAt <= conflict.serverRecord.updatedAt
+            ) {
+              await table.put(conflict.serverRecord as never);
+            }
+            continue;
+          }
+
           if (active && active.payload.updatedAt > conflict.serverRecord.updatedAt) {
             continue;
           }
-          const table = getDomainTable(this.db, conflict.entity);
           await table.put(conflict.serverRecord as never);
           if (active) {
             await this.db._outbox.delete(active.id);

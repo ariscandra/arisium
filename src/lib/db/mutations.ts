@@ -75,6 +75,131 @@ export async function mutateLocal<K extends SyncEntityName>(
   return saved;
 }
 
+export interface BatchMutationItem<K extends SyncEntityName = SyncEntityName> {
+  entity: K;
+  id: EntityTypeMap[K]['id'];
+  op?: 'upsert' | 'delete';
+  updater: (prev: EntityTypeMap[K] | undefined, now: number) => EntityTypeMap[K];
+}
+
+export type AnyBatchMutationItem = {
+  [K in SyncEntityName]: BatchMutationItem<K>;
+}[SyncEntityName];
+
+interface InFlightOutboxEntry {
+  outboxId: string;
+  entity: SyncEntityName;
+  entityId: string;
+  op: 'upsert' | 'delete';
+  record: EntityTypeMap[SyncEntityName];
+  previousSnapshot: EntityTypeMap[SyncEntityName] | null;
+  createdAt: number;
+}
+
+async function applyBatchItem(
+  targetDb: ArisiumDb,
+  item: AnyBatchMutationItem,
+  inFlight: Map<string, InFlightOutboxEntry>,
+): Promise<EntityTypeMap[SyncEntityName]> {
+  const table = getDomainTable(targetDb, item.entity);
+  const key = `${item.entity}:${item.id}`;
+  const existingInFlight = inFlight.get(key);
+  const prev = existingInFlight
+    ? existingInFlight.record
+    : await table.get(item.id);
+  const now = Math.max(Date.now(), (prev?.updatedAt ?? 0) + 1);
+  const runUpdater = item.updater as (
+    prev: EntityTypeMap[SyncEntityName] | undefined,
+    now: number,
+  ) => EntityTypeMap[SyncEntityName];
+  const next = runUpdater(prev, now);
+
+  let previousSnapshot: EntityTypeMap[SyncEntityName] | null;
+  let createdAt: number;
+  let outboxId: string;
+
+  if (existingInFlight) {
+    previousSnapshot = existingInFlight.previousSnapshot;
+    createdAt = existingInFlight.createdAt;
+    outboxId = existingInFlight.outboxId;
+  } else {
+    const existingOutbox = await targetDb._outbox
+      .where('[entity+entityId]')
+      .equals([item.entity, item.id])
+      .first();
+    previousSnapshot = existingOutbox
+      ? (existingOutbox.previousSnapshot as EntityTypeMap[SyncEntityName] | null)
+      : (prev ?? null);
+    createdAt = existingOutbox?.createdAt ?? now;
+    outboxId = existingOutbox?.id ?? crypto.randomUUID();
+  }
+
+  await table.put(next);
+  inFlight.set(key, {
+    outboxId,
+    entity: item.entity,
+    entityId: item.id,
+    op: item.op ?? 'upsert',
+    record: next,
+    previousSnapshot,
+    createdAt,
+  });
+
+  return next;
+}
+
+/**
+ * Atomic heterogeneous local write batch:
+ * Executes all domain table puts and `_outbox` coalescing inside ONE Dexie transaction,
+ * deduplicating repeated `(entity, id)` entries while preserving the earliest `previousSnapshot`.
+ */
+export async function mutateLocalBatch(
+  items: readonly AnyBatchMutationItem[],
+  options?: MutateOptions,
+): Promise<EntityTypeMap[SyncEntityName][]> {
+  if (items.length === 0) return [];
+
+  const targetDb = options?.db ?? defaultDb;
+  const uniqueEntities = [...new Set(items.map((item) => item.entity))];
+  const uniqueTables = uniqueEntities.map((entity) => getDomainTable(targetDb, entity));
+
+  const results = await targetDb.transaction(
+    'rw',
+    [...uniqueTables, targetDb._outbox],
+    async () => {
+      const inFlight = new Map<string, InFlightOutboxEntry>();
+      const saved: EntityTypeMap[SyncEntityName][] = [];
+
+      for (const item of items) {
+        saved.push(await applyBatchItem(targetDb, item, inFlight));
+      }
+
+      for (const entry of inFlight.values()) {
+        await targetDb._outbox.put({
+          id: entry.outboxId,
+          entity: entry.entity,
+          entityId: entry.entityId,
+          op: entry.op,
+          payload: entry.record,
+          previousSnapshot: entry.previousSnapshot,
+          attempts: 0,
+          nextRetryAt: 0,
+          createdAt: entry.createdAt,
+          updatedAt: entry.record.updatedAt,
+        });
+      }
+
+      return saved;
+    },
+  );
+
+  const scheduler = options?.schedulePush ?? registeredPushScheduler;
+  const debounceMs = Math.max(...items.map((item) => getDebounceMs(item.entity)));
+  scheduler?.(debounceMs);
+
+  return results;
+}
+
 export async function softDeleteLocal<K extends SyncEntityName>(
   entity: K,
   id: EntityTypeMap[K]['id'],

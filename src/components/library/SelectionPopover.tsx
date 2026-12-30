@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { Copy, FilePlus2, Sparkles } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Check, Copy, FilePlus2, Sparkles } from 'lucide-react';
 
 export interface SelectionPopoverProps {
   containerRef: React.RefObject<HTMLElement | null>;
@@ -23,30 +23,47 @@ export function SelectionPopover({
   onAddToNotes,
 }: SelectionPopoverProps) {
   const [state, setState] = useState<PopoverState | null>(null);
+  const [copied, setCopied] = useState(false);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    const clearCloseTimer = () => {
+      if (closeTimerRef.current) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    };
+
     const updateSelection = () => {
       const container = containerRef.current;
       const sel = window.getSelection();
       if (!container || !sel || sel.isCollapsed || sel.rangeCount === 0) {
+        clearCloseTimer();
+        setCopied(false);
         setState(null);
         return;
       }
 
       const text = sel.toString().trim();
       if (text.length < 10) {
+        clearCloseTimer();
+        setCopied(false);
         setState(null);
         return;
       }
 
       const range = sel.getRangeAt(0);
       if (!container.contains(range.commonAncestorContainer)) {
+        clearCloseTimer();
+        setCopied(false);
         setState(null);
         return;
       }
 
       const rect = range.getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) {
+        clearCloseTimer();
+        setCopied(false);
         setState(null);
         return;
       }
@@ -56,17 +73,24 @@ export function SelectionPopover({
         Math.min(window.innerWidth - 140, rect.left + rect.width / 2),
       );
       const top = Math.max(52, rect.top - 10);
+      clearCloseTimer();
+      setCopied(false);
       setState({ quote: text, top, left });
     };
 
     const onMouseUp = () => setTimeout(updateSelection, 10);
     const onKeyUp = () => setTimeout(updateSelection, 10);
-    const onScroll = () => setState(null);
+    const onScroll = () => {
+      clearCloseTimer();
+      setCopied(false);
+      setState(null);
+    };
 
     document.addEventListener('mouseup', onMouseUp);
     document.addEventListener('keyup', onKeyUp);
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => {
+      clearCloseTimer();
       document.removeEventListener('mouseup', onMouseUp);
       document.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('scroll', onScroll);
@@ -76,6 +100,11 @@ export function SelectionPopover({
   if (!state) return null;
 
   const clearSelection = () => {
+    if (closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    setCopied(false);
     window.getSelection()?.removeAllRanges();
     setState(null);
   };
@@ -108,13 +137,40 @@ export function SelectionPopover({
         type="button"
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => {
+          if (copied) return;
           onCopyQuote(state.quote);
-          clearSelection();
+          setCopied(true);
+          if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+          closeTimerRef.current = setTimeout(() => {
+            closeTimerRef.current = null;
+            clearSelection();
+          }, 400);
         }}
-        className="inline-flex h-6 items-center gap-1.5 rounded px-2 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors duration-100 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+        className="inline-flex h-6 cursor-pointer items-center rounded px-2 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors duration-100 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
       >
-        <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
-        <span>Copy quote</span>
+        <span className="inline-grid items-center">
+          <span
+            className={`col-start-1 row-start-1 inline-flex items-center justify-center gap-1.5 ${
+              copied ? 'invisible' : ''
+            }`}
+          >
+            <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
+            <span>Copy quote</span>
+          </span>
+          <span
+            className={`col-start-1 row-start-1 inline-flex items-center justify-center gap-1.5 text-[var(--ink-primary)] ${
+              copied ? '' : 'invisible'
+            }`}
+          >
+            <Check
+              size={12}
+              strokeWidth={2.2}
+              className="text-[var(--state-success)]"
+              aria-hidden="true"
+            />
+            <span>Copied</span>
+          </span>
+        </span>
       </button>
       <span className="h-3.5 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
       <button

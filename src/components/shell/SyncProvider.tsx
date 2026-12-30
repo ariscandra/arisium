@@ -15,11 +15,19 @@ import {
   type SyncSnapshot,
 } from '@/lib/sync/engine';
 
+export interface ToastAction {
+  label: string;
+  href?: string;
+  onClick?: () => void | Promise<void>;
+  primary?: boolean;
+}
+
 export interface ToastItem {
   id: string;
   message: string;
   tone?: 'default' | 'warn' | 'danger' | 'success';
   durationMs?: number;
+  actions?: ToastAction[];
   actionLabel?: string;
   actionHref?: string;
   onAction?: () => void | Promise<void>;

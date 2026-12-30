@@ -12,17 +12,14 @@ import { useSync } from '@/components/shell/SyncProvider';
 import { ToastViewport } from '@/components/shell/ToastViewport';
 import { TopUtilityStrip } from '@/components/shell/TopUtilityStrip';
 import { useWorkspaceOverlays } from '@/components/shell/WorkspaceOverlayContext';
+import { toggleAmbientRain } from '@/lib/audio/ambient-engine';
 import { useChordHotkey, useHotkey } from '@/lib/hooks/use-hotkey';
 import { triggerLastUndoToast } from '@/lib/hooks/use-toast';
+import {
+  isNotesStudioRoute,
+  isReaderRoute,
+} from '@/lib/library/route-predicates';
 import { workspaceBus } from '@/lib/mochi/events';
-
-function isReaderRoute(pathname: string): boolean {
-  return pathname.startsWith('/library/') && pathname !== '/library';
-}
-
-function isNotesStudioRoute(pathname: string): boolean {
-  return pathname.startsWith('/notes/') && pathname !== '/notes';
-}
 
 export function WorkspaceShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -50,6 +47,24 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
       prevPathnameRef.current = pathname;
     }
   }, [pathname]);
+
+  useEffect(() => {
+    const handleToggleRain = () => {
+      toggleAmbientRain();
+    };
+    window.addEventListener('arisium:toggle-rain', handleToggleRain);
+    return () => {
+      window.removeEventListener('arisium:toggle-rain', handleToggleRain);
+    };
+  }, []);
+
+  useHotkey(
+    'alt+r',
+    () => {
+      toggleAmbientRain();
+    },
+    { allowInInput: true },
+  );
 
   useHotkey(
     'mod+k',
@@ -131,7 +146,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             ? 'w-full flex-1 pb-0'
             : isReader
               ? 'w-full flex-1 pb-[var(--bottom-safe-area)]'
-              : 'mx-auto w-full max-w-[1280px] flex-1 px-4 pt-5 pb-[var(--bottom-safe-area)] lg:px-10'
+              : 'w-full flex-1 px-4 pt-5 pb-[var(--bottom-safe-area)] lg:px-6'
         }
       >
         {children}

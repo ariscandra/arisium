@@ -58,7 +58,12 @@ export type MochiBubbleTriggerId =
   | 'tasks_due'
   | 'unfinished_reading'
   | 'bowl_care'
-  | 'focus_late_night';
+  | 'focus_late_night'
+  | 'new_chapters'
+  | 'doc_imported'
+  | 'task_completed'
+  | 'note_companion'
+  | 'ambient_chatter';
 
 export interface MochiChatRect {
   open: boolean;
@@ -117,6 +122,13 @@ export interface WorkspaceEventMap {
     documentId: string;
     title: string;
     isMessyPlaintext?: boolean;
+  };
+  'library:chapters-synced': {
+    documentId: string;
+    title: string;
+    addedCount: number;
+    newTotal: number;
+    firstNewChapterIndex: number;
   };
   'note:tidied': {
     targetType: 'note' | 'library_chapter';
@@ -183,6 +195,8 @@ export interface WorkspaceEventMap {
     activity: string;
   };
   'ui:activity': { label: string };
+  'reader:zen-mode': { active: boolean };
+  'desk:dailies-complete': { count: number };
 }
 
 export type WorkspaceEventName = keyof WorkspaceEventMap;
@@ -344,6 +358,12 @@ class WorkspaceEventBusImpl {
         this.recordRecentAction(`Imported book: ${p.title}`);
         break;
       }
+      case 'library:chapters-synced': {
+        const p = payload as WorkspaceEventMap['library:chapters-synced'];
+        const noun = p.addedCount === 1 ? 'chapter' : 'chapters';
+        this.recordRecentAction(`Synced +${p.addedCount} ${noun}: ${p.title}`);
+        break;
+      }
       case 'note:tidied': {
         const p = payload as WorkspaceEventMap['note:tidied'];
         this.recordRecentAction(
@@ -359,6 +379,13 @@ class WorkspaceEventBusImpl {
       case 'ui:activity': {
         const p = payload as WorkspaceEventMap['ui:activity'];
         this.recordRecentAction(p.label);
+        break;
+      }
+      case 'desk:dailies-complete': {
+        const p = payload as WorkspaceEventMap['desk:dailies-complete'];
+        this.recordRecentAction(
+          `Cleared all ${p.count} daily ${p.count === 1 ? 'game' : 'games'}`,
+        );
         break;
       }
       default:

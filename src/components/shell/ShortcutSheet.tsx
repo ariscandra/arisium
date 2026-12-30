@@ -29,6 +29,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { label: 'Quick Capture Popover', keys: ['alt+c'] },
       { label: 'Open Settings', keys: ['mod+,'] },
       { label: 'Flush Save & Trigger Sync', keys: ['mod+s'] },
+      { label: 'Toggle ambient rain', keys: ['alt+r'] },
       { label: 'Keyboard Shortcut Cheat Sheet', keys: ['?', 'mod+/'] },
       { label: 'Go to Study Desk', keys: ['G', 'D'], chord: true },
       { label: 'Go to Library', keys: ['G', 'L'], chord: true },
@@ -61,6 +62,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { label: 'Toggle Night / Sepia Sheet', keys: ['alt+t'] },
       { label: 'Adjust Reading Font Size', keys: ['alt+-', 'alt+='] },
       { label: 'Toggle Edit Chapter', keys: ['E'] },
+      { label: 'Toggle focus reading', keys: ['F'] },
     ],
   },
   {
@@ -151,7 +153,7 @@ function ShortcutSheetDialog({
 
   return (
     <div
-      className="fixed inset-0 z-[var(--z-modal)] flex items-start justify-center bg-[rgba(10,13,20,0.62)] pt-[12vh] backdrop-blur-[2px]"
+      className="fixed inset-0 z-[var(--z-modal)] flex items-start justify-center bg-[rgba(0,0,0,0.72)] pt-[12vh] backdrop-blur-[2px]"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           onOpenChange(false);
@@ -162,7 +164,7 @@ function ShortcutSheetDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="shortcut-sheet-title"
-        className="flex max-h-[min(620px,78vh)] w-[min(680px,calc(100vw-32px))] flex-col overflow-hidden rounded-[12px] border border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-[0_20px_48px_rgba(4,7,13,0.65)]"
+        className="flex max-h-[min(620px,78vh)] w-[min(680px,calc(100vw-32px))] flex-col overflow-hidden rounded-[12px] border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] text-[var(--ink-primary)] shadow-[0_20px_48px_rgba(0,0,0,0.78)] backdrop-blur-xl"
       >
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
           <h2
@@ -212,7 +214,7 @@ function ShortcutSheetDialog({
           ) : (
             filteredGroups.map((group) => (
               <section key={group.title} className="space-y-2">
-                <h3 className="text-[11px] leading-[1.2] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase">
+                <h3 className="font-pixel text-[10px] leading-[1.2] font-normal tracking-[0.06em] text-[var(--ink-muted)] uppercase">
                   {group.title}
                 </h3>
                 <ul className="space-y-1.5">

@@ -120,6 +120,72 @@ function ToastCard({
   };
 
   const isUndoToast = duration > 0 && Boolean(toast.actionLabel && toast.onAction);
+  const resolvedActions = toast.actions ?? [];
+  const hasMultiActions = resolvedActions.length >= 2;
+  const singleAction = resolvedActions.length === 1 ? resolvedActions[0] : null;
+
+  if (hasMultiActions) {
+    return (
+      <div
+        role="status"
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        className={`toast pointer-events-auto relative flex min-w-[280px] max-w-[380px] flex-col overflow-hidden rounded-lg border ${borderClass} bg-[var(--bg-glass-elevated)] px-3.5 py-2.5 text-[13px] leading-[1.35] text-[var(--ink-primary)] shadow-[0_12px_32px_rgba(0,0,0,0.72)] backdrop-blur-md`}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <p className="m-0 min-w-0 flex-1">{toast.message}</p>
+          <button
+            type="button"
+            onClick={handleDismiss}
+            aria-label="Dismiss notification"
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+          >
+            <X size={13} strokeWidth={2} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="mt-2 flex items-center justify-end gap-2">
+          {resolvedActions.map((action) => {
+            const btnClass = action.primary
+              ? 'inline-flex h-7 items-center rounded-[5px] bg-[var(--accent-lamp)] px-2.5 text-[12px] font-semibold whitespace-nowrap text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]'
+              : 'inline-flex h-7 items-center rounded-[5px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-medium whitespace-nowrap text-[var(--ink-primary)] transition-colors duration-150 hover:border-[var(--border-warm)] active:scale-[0.97]';
+
+            if (action.href) {
+              return (
+                <Link
+                  key={action.label}
+                  href={action.href}
+                  onClick={() => {
+                    void action.onClick?.();
+                    handleDismiss();
+                  }}
+                  className={btnClass}
+                >
+                  {action.label}
+                </Link>
+              );
+            }
+
+            return (
+              <button
+                key={action.label}
+                type="button"
+                onClick={() => {
+                  void action.onClick?.();
+                  handleDismiss();
+                }}
+                className={btnClass}
+              >
+                {action.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -140,6 +206,30 @@ function ToastCard({
             className="text-[13px] font-medium whitespace-nowrap text-[var(--accent-lamp)] hover:text-[var(--accent-lamp-hover)]"
           >
             {copied ? 'Copied' : 'Copy draft'}
+          </button>
+        ) : null}
+
+        {singleAction?.href ? (
+          <Link
+            href={singleAction.href}
+            onClick={() => {
+              void singleAction.onClick?.();
+              handleDismiss();
+            }}
+            className="text-[13px] font-medium whitespace-nowrap text-[var(--accent-lamp)] hover:text-[var(--accent-lamp-hover)]"
+          >
+            {singleAction.label}
+          </Link>
+        ) : singleAction ? (
+          <button
+            type="button"
+            onClick={() => {
+              void singleAction.onClick?.();
+              handleDismiss();
+            }}
+            className="text-[13px] font-medium whitespace-nowrap text-[var(--accent-lamp)] hover:text-[var(--accent-lamp-hover)]"
+          >
+            {singleAction.label}
           </button>
         ) : null}
 

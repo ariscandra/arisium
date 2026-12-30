@@ -1,10 +1,16 @@
 'use client';
 
-import type { CSSProperties } from 'react';
+import { useSyncExternalStore, type CSSProperties } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { RotateCcw } from 'lucide-react';
 import { SettingSwitch } from '@/components/settings/SettingSwitch';
 import { AppTooltip, TooltipGroup } from '@/components/ui/Tooltip';
+import {
+  getAmbientAudioServerSnapshot,
+  getAmbientAudioSnapshot,
+  setMochiSfxEnabled,
+  subscribeAmbientAudio,
+} from '@/lib/audio/ambient-engine';
 import { db } from '@/lib/db/dexie';
 import { mutateLocal } from '@/lib/db/mutations';
 import { useToast } from '@/lib/hooks/use-toast';
@@ -28,6 +34,11 @@ const REFILL_INTERVAL_OPTIONS = [15, 30, 45, 60, 120] as const;
 export function MochiPrefsCard() {
   const { toast } = useToast();
   const mochi = useLiveQuery(() => db.mochiState.get('singleton'), [], undefined);
+  const audioPrefs = useSyncExternalStore(
+    subscribeAmbientAudio,
+    getAmbientAudioSnapshot,
+    getAmbientAudioServerSnapshot,
+  );
 
   const activityLevel = mochi?.activityLevel ?? 'normal';
   const stayHere = mochi?.stayHere ?? false;
@@ -131,6 +142,14 @@ export function MochiPrefsCard() {
           description="Display short wake bubbles when returning after an absence."
           checked={showAmbientGreetings}
           onChange={(next) => updateMochi({ showAmbientGreetings: next })}
+        />
+
+        <SettingSwitch
+          id="mochi-sfx"
+          label="Mochi sound effects"
+          description="Play soft synthesized sounds when petting or feeding Mochi."
+          checked={audioPrefs.mochiSfxEnabled}
+          onChange={(next) => setMochiSfxEnabled(next)}
         />
 
         <div className="flex items-center justify-between gap-3 py-1.5 pt-2.5">

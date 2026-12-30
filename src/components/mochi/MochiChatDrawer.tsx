@@ -18,6 +18,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { AnimatePresence, m } from 'motion/react';
 import {
   ArrowUp,
+  Check,
   Copy,
   Quote,
   RotateCcw,
@@ -275,6 +276,65 @@ function renderInlineNodes(text: string, keyPrefix: string): ReactNode[] {
   return nodes;
 }
 
+function MochiCodeBlock({ lang, code }: { lang: string; code: string }) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleCopy = async () => {
+    const ok = await copyTextToClipboard(code);
+    if (!ok) return;
+    if (timerRef.current) clearTimeout(timerRef.current);
+    setCopied(true);
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      setCopied(false);
+    }, 1500);
+  };
+
+  return (
+    <div className="my-2 overflow-hidden rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-inset)]">
+      <div className="flex h-7 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-2.5">
+        <span className="truncate font-mono text-[10.5px] text-[var(--ink-muted)]">
+          {lang || 'code'}
+        </span>
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          aria-label={copied ? 'Copied code' : 'Copy code'}
+          title={copied ? 'Copied' : 'Copy code'}
+          className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+        >
+          {copied ? (
+            <Check
+              size={12}
+              strokeWidth={2.2}
+              className="text-[var(--state-success)]"
+              aria-hidden="true"
+            />
+          ) : (
+            <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
+          )}
+        </button>
+      </div>
+      <pre
+        data-lenis-prevent
+        className="overflow-x-auto p-2.5 font-mono text-[12px] leading-[1.55] text-[var(--ink-primary)] [overflow-wrap:normal] [tab-size:2]"
+      >
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+}
+
 /**
  * Pure-React block Markdown renderer supporting headings, fenced code blocks,
  * bullet/ordered lists, blockquotes, and paragraphs.
@@ -306,18 +366,11 @@ function MochiMarkdownText({ text }: { text: string }) {
         if (i < lines.length) i += 1;
 
         out.push(
-          <pre
+          <MochiCodeBlock
             key={`code-${blockKey++}`}
-            data-lenis-prevent
-            className="my-2 overflow-x-auto rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-2.5 font-mono text-[12px] leading-[1.55] text-[var(--ink-primary)] [tab-size:2]"
-          >
-            {lang ? (
-              <div className="mb-1 text-[10.5px] text-[var(--ink-muted)]">
-                {lang}
-              </div>
-            ) : null}
-            <code>{codeLines.join('\n')}</code>
-          </pre>,
+            lang={lang}
+            code={codeLines.join('\n')}
+          />,
         );
         continue;
       }
@@ -624,6 +677,8 @@ export function MochiChatDrawer() {
         pillLabel = dueCount > 0 ? `Board · ${dueCount} due` : 'Board';
       } else if (ctx.pageKind === 'library') {
         pillLabel = 'Library';
+      } else if (ctx.pageKind === 'book_index') {
+        pillLabel = 'Book index';
       } else if (ctx.pageKind === 'notes') {
         pillLabel = 'Notes';
       } else if (ctx.pageKind === 'settings') {
@@ -1012,12 +1067,13 @@ export function MochiChatDrawer() {
     logEndRef.current?.scrollIntoView({ block: 'end' });
   }, [isOpen, messages, status]);
 
-  // Auto-grow composer height up to 112px
+  // Auto-grow composer height up to 112px without stray scrollbar when empty
   useEffect(() => {
     const el = composerRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(112, Math.max(36, el.scrollHeight))}px`;
+    el.style.height = `${Math.min(112, Math.max(40, el.scrollHeight))}px`;
+    el.style.overflowY = el.scrollHeight > 112 ? 'auto' : 'hidden';
   }, [inputValue, isOpen]);
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1193,7 +1249,7 @@ export function MochiChatDrawer() {
             aria-live="polite"
             aria-relevant="additions text"
             data-lenis-prevent
-            className="min-h-[160px] flex-1 space-y-3 overflow-y-auto px-3.5 py-3"
+            className="min-h-[160px] flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-3.5 py-3"
           >
             {messages.length === 0 ? (
               <div className="space-y-1.5">
@@ -1213,17 +1269,20 @@ export function MochiChatDrawer() {
                     className={isUser ? 'flex justify-end' : 'space-y-1'}
                   >
                     {isUser ? (
-                      <div className="max-w-[85%] rounded-[4px] border border-[var(--border-subtle)] bg-[var(--accent-collar)] px-3 py-2 text-[14px] leading-[1.46] text-[var(--ink-primary)]">
+                      <div className="min-w-0 max-w-[85%] overflow-hidden rounded-[4px] border border-[var(--border-subtle)] bg-[var(--accent-collar)] px-3 py-2 text-[14px] leading-[1.46] text-[var(--ink-primary)] [overflow-wrap:anywhere]">
                         {message.parts.map((part, idx) =>
                           part.type === 'text' ? (
-                            <p key={idx} className="whitespace-pre-wrap">
+                            <p
+                              key={idx}
+                              className="whitespace-pre-wrap [overflow-wrap:anywhere]"
+                            >
                               {part.text}
                             </p>
                           ) : null,
                         )}
                       </div>
                     ) : (
-                      <div className="space-y-1 text-[var(--ink-primary)]">
+                      <div className="min-w-0 space-y-1 text-[var(--ink-primary)] [overflow-wrap:anywhere]">
                         {message.parts.map((part, idx) => {
                           if (part.type === 'text') {
                             if (!part.text.trim()) return null;
@@ -1345,7 +1404,7 @@ export function MochiChatDrawer() {
                   className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-lamp)]"
                   aria-hidden="true"
                 />
-                <span>Mochi is writing</span>
+                <span>Mochi is typing</span>
               </div>
             ) : null}
 
@@ -1458,7 +1517,7 @@ export function MochiChatDrawer() {
                   : 'Offline · local desk ready'
               }
               aria-label="Message Mochi"
-              className="max-h-[112px] min-h-[36px] flex-1 resize-none rounded-[6px] border border-[var(--border-interactive)] bg-[var(--bg-inset)] px-3 py-2 text-[14px] leading-[1.4] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--border-focus)] focus:outline-none disabled:opacity-55"
+              className="max-h-[112px] min-h-[40px] flex-1 resize-none rounded-[6px] border border-[var(--border-interactive)] bg-[var(--bg-inset)] px-3 py-2 text-[14px] leading-[1.4] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--border-focus)] focus:outline-none disabled:opacity-55"
             />
             <TooltipGroup delay={300} closeDelay={80}>
               {isBusy ? (

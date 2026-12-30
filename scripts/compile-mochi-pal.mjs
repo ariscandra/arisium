@@ -16,9 +16,8 @@ const REPO_ROOT = path.resolve(ARISIUM_ROOT, '..');
 const PAL_PATH = path.join(__dirname, 'mochi-persian.pal.json');
 const PERSIAN_TS_OUT = path.join(ARISIUM_ROOT, 'src', 'lib', 'mochi', 'persian-pal-data.ts');
 const BOWL_TS_OUT = path.join(ARISIUM_ROOT, 'src', 'lib', 'mochi', 'bowl-pal-data.ts');
-const PREVIEW_DIR = path.join(REPO_ROOT, 'docs', 'revision', 'previews');
-const PERSIAN_PREVIEW_OUT = path.join(PREVIEW_DIR, 'mochi-persian-sheet.png');
-const BOWL_PREVIEW_OUT = path.join(PREVIEW_DIR, 'bowl-states.png');
+const PREVIEW_DIR = path.join(REPO_ROOT, 'docs', 'revision-2', 'previews');
+const PERSIAN_PREVIEW_OUT = path.join(PREVIEW_DIR, 'mochi-persian-v2.5-sheet.png');
 
 // ---------------- Canonical Clip Metadata (ASSETS_V2_MANIFEST.md §1.5) ----------------
 
@@ -155,27 +154,72 @@ const CLIP_META = [
     tickMs: 33,
     crownAnchor: { x: 16, y: 6, upright: true },
   },
+  {
+    key: 'GROOM_PAW',
+    palKey: 'groom_paw',
+    posture: 'sit_front',
+    frameDurationMs: 200,
+    loop: true,
+    tickMs: 100,
+    crownAnchor: { x: 16, y: 7, upright: true },
+  },
+  {
+    key: 'LOAF_AWAKE',
+    palKey: 'loaf_awake',
+    posture: 'loaf_curl',
+    frameDurationMs: 420,
+    loop: true,
+    tickMs: 100,
+    crownAnchor: { x: 16, y: 14, upright: true },
+  },
+  {
+    key: 'HEAD_TILT',
+    palKey: 'head_tilt',
+    posture: 'sit_front',
+    frameDurationMs: 240,
+    loop: true,
+    tickMs: 100,
+    crownAnchor: { x: 17, y: 7, upright: true },
+  },
+  {
+    key: 'POUNCE_WIGGLE',
+    palKey: 'pounce_wiggle',
+    posture: 'stand_side',
+    frameDurationMs: 110,
+    loop: true,
+    tickMs: 33,
+    crownAnchor: { x: 17, y: 9, upright: true },
+  },
+  {
+    key: 'YAWN_SIT',
+    palKey: 'yawn_sit',
+    posture: 'sit_front',
+    frameDurationMs: 220,
+    loop: false,
+    tickMs: 100,
+    crownAnchor: { x: 16, y: 7, upright: true },
+  },
 ];
 
-// All 29 MochiAnimState values mapped cleanly (ASSETS_V2_MANIFEST.md §1.7)
+// All 29 MochiAnimState values mapped cleanly (Mochi v2.5: 19 distinct clips)
 const MOCHI_STATE_TO_CLIP = {
   IDLE_SIT: 'IDLE_SIT',
   PERCH: 'IDLE_SIT',
   BLINK: 'BLINK',
   WALK: 'WALK',
   TROT: 'TROT',
-  CROUCH: 'HOP',
+  CROUCH: 'POUNCE_WIGGLE',
   POUNCE: 'HOP',
   JUMP_JOY: 'HOP',
   LAND: 'HOP',
   EAT_TREAT: 'EAT',
   PURR: 'PET_PURR',
   KNEAD: 'PET_PURR',
-  GROOM: 'PET_PURR',
+  GROOM: 'GROOM_PAW',
   WAKE_STRETCH: 'STRETCH',
-  YAWN: 'STRETCH',
+  YAWN: 'YAWN_SIT',
   CURL_SLEEP: 'CURL_SLEEP',
-  LOAF: 'CURL_SLEEP',
+  LOAF: 'LOAF_AWAKE',
   LIE_DOWN: 'CURL_SLEEP',
   WAKE_UP: 'CURL_SLEEP',
   BELLY_UP: 'BELLY_UP',
@@ -186,7 +230,7 @@ const MOCHI_STATE_TO_CLIP = {
   ATTENTIVE_CHAT: 'ATTENTIVE_CHAT',
   MEOW_CHAT: 'ATTENTIVE_CHAT',
   THINKING: 'ATTENTIVE_CHAT',
-  CURIOUS_LOOK: 'ALERT_LOOK',
+  CURIOUS_LOOK: 'HEAD_TILT',
   STARTLED_ALERT: 'ALERT_LOOK',
 };
 
@@ -1196,7 +1240,7 @@ function renderPersianPreviewSheet(pal, metrics) {
   const img = new Canvas2D(totalW, totalH, '#000000');
 
   // Header
-  img.drawText(pad, 16, 'ARISIUM V2 - PERSIAN MOCHI SIGN-OFF SHEET (6X)', '#F2B866', 2);
+  img.drawText(pad, 16, 'ARISIUM V2.5 - PERSIAN MOCHI SIGN-OFF SHEET (6X, 19 CLIPS)', '#F2B866', 2);
   img.drawText(
     pad,
     42,
@@ -1206,7 +1250,7 @@ function renderPersianPreviewSheet(pal, metrics) {
   );
   img.fillRect(pad, headerH - 6, totalW - pad * 2, 2, '#191920');
 
-  // 14 Clip Rows
+  // 19 Clip Rows
   CLIP_META.forEach((meta, idx) => {
     const ry = headerH + idx * rowH;
     const frames = pal.frames[meta.palKey];
@@ -1270,7 +1314,7 @@ function renderPersianPreviewSheet(pal, metrics) {
   img.drawPalFrame(pad + 120, headBoxY + 28, MOCHI_HEAD_16, pal.palette, 6);
   img.drawText(pad + 156, headBoxY + 126, '6X', '#8E9BB5', 1);
 
-  // B. Sapphire (#3E9BFF) vs Warm Amber (#EFB868) 3-frame Eye Comparison Strip
+  // B. Sapphire (#2E7BE0 / #8BD0FF) vs Warm Amber (#D99438) 3-frame Eye Comparison Strip
   const eyeX = pad + 290;
   const eyeBoxW = totalW - eyeX - pad;
   img.fillRect(eyeX, headBoxY, eyeBoxW, 240, '#07070A');
@@ -1278,7 +1322,7 @@ function renderPersianPreviewSheet(pal, metrics) {
   img.drawText(
     eyeX + 12,
     headBoxY + 10,
-    'EYE SIGN-OFF: SAPPHIRE #3E9BFF (DEFAULT) VS AMBER #EFB868 (4X)',
+    'EYE SIGN-OFF: SAPPHIRE #2E7BE0 / #8BD0FF (DEFAULT) VS AMBER #D99438 (4X)',
     '#ECE9E2',
     1,
   );
@@ -1293,7 +1337,7 @@ function renderPersianPreviewSheet(pal, metrics) {
     img.fillRect(sx, headBoxY + 34, 128, 128, '#000000');
     img.strokeRect(sx, headBoxY + 34, 128, 128, '#191920');
     img.drawPalFrame(sx, headBoxY + 34, fr, pal.palette, compScale);
-    img.drawText(sx + 6, headBoxY + 168, `${label} SAPPHIRE`, '#3E9BFF', 1);
+    img.drawText(sx + 6, headBoxY + 168, `${label} SAPPHIRE`, '#2E7BE0', 1);
 
     const ax = sx + 140;
     img.fillRect(ax, headBoxY + 34, 128, 128, '#000000');
@@ -1328,92 +1372,6 @@ function renderPersianPreviewSheet(pal, metrics) {
   return img.toPngBuffer();
 }
 
-function renderBowlPreviewSheet(pal) {
-  const S = 6; // 6x nearest-neighbor scale -> 96x72 bowl, 192x192 Mochi proportion check
-  const bowlW = 16 * S; // 96
-  const bowlH = 12 * S; // 72
-  const mochiPx = 32 * S; // 192
-  const pad = 20;
-
-  const items = [
-    { label: 'FULL', frame: BOWL_STATES.full.frames[0] },
-    { label: 'HALF', frame: BOWL_STATES.half.frames[0] },
-    { label: 'EMPTY', frame: BOWL_STATES.empty.frames[0] },
-    { label: 'REFILL F0', frame: BOWL_STATES.refill_sparkle.frames[0] },
-    { label: 'REFILL F1', frame: BOWL_STATES.refill_sparkle.frames[1] },
-    { label: 'REFILL F2', frame: BOWL_STATES.refill_sparkle.frames[2] },
-    { label: 'REFILL F3', frame: BOWL_STATES.refill_sparkle.frames[3] },
-  ];
-
-  const stripW = items.length * (bowlW + 24);
-  const totalW = pad * 2 + stripW + mochiPx + 40;
-  const totalH = 520;
-  const img = new Canvas2D(totalW, totalH, '#000000');
-
-  img.drawText(pad, 16, 'ARISIUM V2 - FREE-STANDING PIXEL FOOD BOWL (16X12 @ 6X)', '#F2B866', 2);
-  img.drawText(
-    pad,
-    42,
-    'TOP: OLED #000000   MIDDLE: LEDGE #07070A + MOCHI IDLE_SIT[0] PROPORTION CHECK',
-    '#8E9BB5',
-    2,
-  );
-
-  // Row 1: All 7 bowl state frames on #000000
-  const r1Y = 80;
-  items.forEach((item, i) => {
-    const bx = pad + i * (bowlW + 24);
-    img.fillRect(bx, r1Y, bowlW, bowlH, '#000000');
-    img.strokeRect(bx, r1Y, bowlW, bowlH, '#191920');
-    img.fillRect(bx + 2, r1Y + 10 * S + S - 1, bowlW - 4, 1, '#262B3A');
-    img.drawPalFrame(bx, r1Y, item.frame, BOWL_PALETTE, S);
-    img.drawText(bx + 4, r1Y + bowlH + 8, item.label, '#ECE9E2', 1);
-  });
-
-  // Row 2: Seated on #07070A Desk Ledge right beside Mochi IDLE_SIT[0] at matching 6x scale!
-  const r2Y = 186;
-  const sceneW = totalW - pad * 2;
-  const sceneH = 224;
-  img.fillRect(pad, r2Y, sceneW, sceneH, '#000000');
-  img.strokeRect(pad, r2Y, sceneW, sceneH, '#262B3A');
-  // Ledge horizon directly underneath y=30 (Mochi) & y=10 (Bowl)
-  const ledgeTopY = r2Y + 194;
-  img.fillRect(pad + 1, ledgeTopY, sceneW - 2, 2, '#5C462D');
-  img.fillRect(pad + 1, ledgeTopY + 2, sceneW - 2, sceneH - 196, '#07070A');
-
-  // Place bowls aligned so bowl y=10 bottom sits flush on ledgeTopY
-  const bowlAlignY = ledgeTopY - 11 * S;
-  items.forEach((item, i) => {
-    const bx = pad + 16 + i * (bowlW + 20);
-    img.drawPalFrame(bx, bowlAlignY, item.frame, BOWL_PALETTE, S);
-    img.drawText(bx + 4, ledgeTopY + 10, item.label, '#8E9BB5', 1);
-  });
-
-  // Place Mochi IDLE_SIT[0] right beside the bowls aligned so Mochi y=30 sits flush on ledgeTopY!
-  const mochiAlignX = pad + 16 + items.length * (bowlW + 20) + 16;
-  const mochiAlignY = ledgeTopY - 31 * S;
-  img.drawPalFrame(mochiAlignX, mochiAlignY, pal.frames.idle[0], pal.palette, S);
-  img.drawText(mochiAlignX + 20, ledgeTopY + 10, 'MOCHI 6X SCALE CHECK', '#F2B866', 1);
-
-  // Palette Legend
-  const palY = r2Y + sceneH + 18;
-  img.drawText(pad, palY, '10-COLOR BOWL PALETTE', '#ECE9E2', 2);
-  let px = pad;
-  let py = palY + 26;
-  Object.entries(BOWL_PALETTE).forEach(([key, hex], idx) => {
-    if (idx === 5) {
-      px = pad;
-      py += 30;
-    }
-    img.fillRect(px, py, 20, 20, hex);
-    img.strokeRect(px, py, 20, 20, '#4B4459');
-    img.drawText(px + 26, py + 6, `${key.toUpperCase()}: ${hex}`, '#ECE9E2', 1);
-    px += 160;
-  });
-
-  return img.toPngBuffer();
-}
-
 // ---------------- Main ----------------
 
 function main() {
@@ -1442,10 +1400,9 @@ function main() {
   const bowlGz = zlib.gzipSync(Buffer.from(bowlTs, 'utf8'), { level: 9 }).length;
   const combinedGz = persianGz + bowlGz;
 
-  // Render preview PNGs strictly outside arisium/public/
+  // Render v2.5 preview PNG strictly outside arisium/public/ (preserving Pass 12 previews)
   fs.mkdirSync(PREVIEW_DIR, { recursive: true });
   fs.writeFileSync(PERSIAN_PREVIEW_OUT, renderPersianPreviewSheet(pal, metrics));
-  fs.writeFileSync(BOWL_PREVIEW_OUT, renderBowlPreviewSheet(pal));
 
   console.log('✓ All Persian Mochi & Bowl automated quality gates PASSED!');
   console.log(

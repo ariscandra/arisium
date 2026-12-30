@@ -7,11 +7,11 @@ import { Calendar, FileText } from 'lucide-react';
 import {
   endOfTodayMs,
   formatRelativeTime,
-  getShellVar,
   startOfTodayMs,
 } from '@/components/desk/pin-utils';
 import { RevealGrid } from '@/components/ui/RevealGrid';
 import { db } from '@/lib/db/dexie';
+import { resolveCoverStyle } from '@/lib/library/cover-utils';
 
 const CHIP_REVEAL_STYLE = { '--reveal-radius': '6px' } as CSSProperties;
 
@@ -72,14 +72,14 @@ export function GlanceStrip() {
     >
       {glance.resumeDoc ? (
         <Link
-          href={`/library/${glance.resumeDoc.id}`}
+          href={`/library/${glance.resumeDoc.id}/read`}
           data-reveal-card
           style={CHIP_REVEAL_STYLE}
           className="reveal-card inline-flex min-w-0 items-center justify-between gap-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-desk)] px-3 py-2 text-[13px] text-[var(--ink-primary)] transition-[transform,border-color] duration-150 ease-[var(--ease-out-snappy)] hover:border-[var(--border-warm)] active:scale-[0.98]"
         >
           <span className="flex min-w-0 items-center gap-2">
             <span
-              style={{ backgroundColor: getShellVar(glance.resumeDoc.coverAccent) }}
+              style={{ backgroundColor: resolveCoverStyle(glance.resumeDoc.coverAccent).body }}
               className="h-3.5 w-2.5 shrink-0 rounded-[2px] border border-[rgba(255,255,255,0.14)]"
               aria-hidden="true"
             />

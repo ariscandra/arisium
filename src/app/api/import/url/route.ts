@@ -130,7 +130,7 @@ export async function POST(request: Request) {
       tags: result.tags,
       chapters: result.chapters,
       totalWordCount,
-      coverAccent: pickCoverAccent(result.title),
+      coverAccent: pickCoverAccent(),
     });
   } catch (err) {
     if (err instanceof SsrfError) {

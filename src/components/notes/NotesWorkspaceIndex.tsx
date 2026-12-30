@@ -219,7 +219,7 @@ export function NotesWorkspaceIndex() {
   );
 
   return (
-    <div className="mx-auto flex h-[calc(100dvh-var(--utility-height)-var(--ledge-height)-48px)] min-h-[520px] w-full max-w-[1200px] overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-glass)] backdrop-blur-md">
+    <div className="mx-auto flex h-[calc(100dvh-var(--utility-height)-var(--ledge-height)-48px)] min-h-[520px] w-full max-w-[1040px] overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-glass)] backdrop-blur-md">
       <NotesBinder
         notes={notes}
         collapsed={binderCollapsed}

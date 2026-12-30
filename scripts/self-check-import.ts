@@ -7,6 +7,9 @@ import { importDocxBuffer } from '@/lib/import/docx';
 import { importEpubBuffer } from '@/lib/import/epub';
 import { parseMarkdownImport, parseTextImport } from '@/lib/import';
 import {
+  COVER_ACCENTS,
+  COVER_ACCENT_HEX,
+  getCoverColors,
   htmlToMarkdown,
   renderMarkdownToSafeHtml,
   repairMojibake,
@@ -14,8 +17,10 @@ import {
   type SanitizerInstance,
 } from '@/lib/import/sanitize';
 import {
+  extractAo3Chapters,
   isCloudflareChallenge,
   normalizeAo3Url,
+  parseAo3ChaptersMeta,
   parseServerHtml,
   sanitizeServerHtml,
 } from '@/lib/import/server-html-parser';
@@ -23,6 +28,7 @@ import {
   assertSafeUrl,
   isBlockedIp,
   MAX_FETCH_BYTES,
+  parseRetryAfterHeader,
   safeFetchHtml,
   SsrfError,
 } from '@/lib/import/ssrf';
@@ -531,6 +537,25 @@ async function run() {
     assert.equal(res.html, '');
   }
   console.log('PASS 10: Transient 525 retry, Chrome headers, AO3 Referer & 403/404/429 non-retry');
+
+  // 11. Pass 16A: 14 cover re-exports, Retry-After surfacing, exported AO3 helpers
+  assert.equal(COVER_ACCENTS.length, 14);
+  assert.equal(Object.keys(COVER_ACCENT_HEX).length, 14);
+  assert.equal(getCoverColors('#3B5B6E').body, '#3B5B6E');
+  assert.equal(typeof extractAo3Chapters, 'function');
+  assert.deepEqual(
+    parseAo3ChaptersMeta('<dd class="chapters">3/10</dd>'),
+    { published: 3, expected: 10, isComplete: false },
+  );
+  assert.equal(parseRetryAfterHeader('420'), 420);
+  const rateRes = await safeFetchHtml('https://archiveofourown.org/works/1/navigate', {
+    lookupFn: async () => ['93.184.216.34'],
+    fetchImpl: async () =>
+      new Response('rate limited', { status: 429, headers: { 'retry-after': '180' } }),
+  });
+  assert.equal(rateRes.status, 429);
+  assert.equal(rateRes.retryAfterSeconds, 180);
+  console.log('PASS 11: 14 cover presets re-export, Retry-After & AO3 chapter meta helper');
 
   console.log('ALL IMPORT & SECURITY SELF-CHECKS PASSED');
 }

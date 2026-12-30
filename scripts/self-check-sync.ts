@@ -503,7 +503,169 @@ async function run() {
   );
   console.log('  [PASS] Workspace backup schema accepts v1 & v2 and rejects v3');
 
-  console.log('ALL SYNC & VALIDATION CHECKS PASSED (10/10).');
+  // 11. Pass 16A: Multi-device documentChapters mismatched-ID conflict reconciliation + canonical outbox guard
+  const dbChapConflict = createArisiumDb(`arisium-test-chap-conflict-${Date.now()}`);
+  const sharedDocId = crypto.randomUUID();
+  const localCollidingId = crypto.randomUUID();
+  const canonicalServerId = crypto.randomUUID();
+
+  await mutateLocal(
+    'documentChapters',
+    localCollidingId,
+    (_prev, now): DocumentChapter => ({
+      id: localCollidingId,
+      documentId: sharedDocId,
+      chapterIndex: 4,
+      title: 'Device B colliding chapter',
+      contentMarkdown: 'Device B body',
+      rawSnapshot: 'Device B body',
+      wordCount: 3,
+      scrollOffsetPx: 0,
+      createdAt: now,
+      updatedAt: now + 5000, // Even with newer timestamp, colliding local ID must be removed
+      deletedAt: null,
+    }),
+    'upsert',
+    { db: dbChapConflict },
+  );
+
+  const chapterConflictEngine = new SyncEngine({
+    db: dbChapConflict,
+    fetchImpl: (async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as {
+        operations: Array<{ outboxId: string; entityId: string }>;
+      };
+      const op = body.operations[0]!;
+      return new Response(
+        JSON.stringify({
+          acceptedIds: [op.outboxId],
+          conflicts: [
+            {
+              entity: 'documentChapters',
+              entityId: localCollidingId,
+              serverRecord: {
+                id: canonicalServerId,
+                documentId: sharedDocId,
+                chapterIndex: 4,
+                title: 'Device A canonical chapter',
+                contentMarkdown: 'Device A body',
+                rawSnapshot: 'Device A body',
+                wordCount: 3,
+                scrollOffsetPx: 120,
+                createdAt: 1000,
+                updatedAt: 2000,
+                deletedAt: null,
+              },
+            },
+          ],
+          rejected: [],
+          serverTime: Date.now(),
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch,
+  });
+
+  await chapterConflictEngine.pushOnce();
+
+  assert.equal(
+    await dbChapConflict.documentChapters.get(localCollidingId),
+    undefined,
+    'Colliding local chapter ID must be deleted on mismatched-ID conflict',
+  );
+  const adoptedCanonical = await dbChapConflict.documentChapters.get(canonicalServerId);
+  assert.equal(adoptedCanonical?.title, 'Device A canonical chapter');
+  assert.equal(await dbChapConflict._outbox.count(), 0, 'Colliding outbox row must be cleared');
+
+  // Guard check: if a newer pending _outbox entry already exists for canonicalServerId, never clobber it!
+  const localCollidingId2 = crypto.randomUUID();
+  await mutateLocal(
+    'documentChapters',
+    canonicalServerId,
+    (prev): DocumentChapter => ({
+      ...prev!,
+      title: 'Newer local edit on canonical ID',
+      updatedAt: 9_999_999_999_000,
+    }),
+    'upsert',
+    { db: dbChapConflict },
+  );
+  await mutateLocal(
+    'documentChapters',
+    localCollidingId2,
+    (_prev, now): DocumentChapter => ({
+      id: localCollidingId2,
+      documentId: sharedDocId,
+      chapterIndex: 4,
+      title: 'Another colliding local ID',
+      contentMarkdown: 'Stale collision',
+      rawSnapshot: 'Stale collision',
+      wordCount: 2,
+      scrollOffsetPx: 0,
+      createdAt: now,
+      updatedAt: 1500,
+      deletedAt: null,
+    }),
+    'upsert',
+    { db: dbChapConflict },
+  );
+
+  const guardEngine = new SyncEngine({
+    db: dbChapConflict,
+    fetchImpl: (async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as {
+        operations: Array<{ outboxId: string; entityId: string }>;
+      };
+      const collidingOp = body.operations.find((op) => op.entityId === localCollidingId2)!;
+      // Only acknowledge collidingOp with older serverRecord for canonicalServerId; leave canonicalServerId pending
+      return new Response(
+        JSON.stringify({
+          acceptedIds: [collidingOp.outboxId],
+          conflicts: [
+            {
+              entity: 'documentChapters',
+              entityId: localCollidingId2,
+              serverRecord: {
+                id: canonicalServerId,
+                documentId: sharedDocId,
+                chapterIndex: 4,
+                title: 'Stale server canonical record',
+                contentMarkdown: 'Stale',
+                rawSnapshot: 'Stale',
+                wordCount: 1,
+                scrollOffsetPx: 0,
+                createdAt: 1000,
+                updatedAt: 3000,
+                deletedAt: null,
+              },
+            },
+          ],
+          rejected: [],
+          serverTime: Date.now(),
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch,
+  });
+
+  await guardEngine.pushOnce();
+
+  assert.equal(
+    await dbChapConflict.documentChapters.get(localCollidingId2),
+    undefined,
+    'Second colliding local ID must still be deleted',
+  );
+  assert.equal(
+    (await dbChapConflict.documentChapters.get(canonicalServerId))?.title,
+    'Newer local edit on canonical ID',
+    'Must never clobber a newer pending _outbox entry for serverRecord.id',
+  );
+  chapterConflictEngine.stop();
+  guardEngine.stop();
+  await dbChapConflict.delete();
+  console.log('  [PASS] documentChapters mismatched-ID conflict cleanup & canonical _outbox guard');
+
+  console.log('ALL SYNC & VALIDATION CHECKS PASSED (11/11).');
 }
 
 run().catch((err) => {

@@ -8,8 +8,9 @@ import {
   type ClipboardEvent,
   type DragEvent,
 } from 'react';
-import { ClipboardPaste, Globe, Upload, X } from 'lucide-react';
+import { ClipboardPaste, Globe, Shuffle, Upload, X } from 'lucide-react';
 import {
+  getRecentCoverAccents,
   importFile,
   parsePasteImport,
   saveImportedBook,
@@ -17,12 +18,19 @@ import {
 } from '@/lib/import';
 import { startBackgroundUrlImport } from '@/lib/import/background-import';
 import {
-  COVER_ACCENTS,
-  COVER_ACCENT_HEX,
   countWords,
   formatWordCount,
   renderMarkdownToSafeHtml,
 } from '@/lib/import/sanitize';
+import { isValidHexColor, normalizeHexColor } from '@/lib/color-utils';
+import {
+  COVER_ACCENTS,
+  COVER_PRESETS,
+  isCoverPreset,
+  pickRandomCoverAccent,
+  resolveCoverStyle,
+  type CoverAccent,
+} from '@/lib/library/cover-utils';
 import { useHotkey } from '@/lib/hooks/use-hotkey';
 import { useToast } from '@/lib/hooks/use-toast';
 import { usePauseLenis } from '@/components/shell/WorkspaceOverlayContext';
@@ -84,8 +92,30 @@ export function ImporterModal({
   const [coverAccent, setCoverAccent] = useState(
     initialResolved.book?.coverAccent ?? 'indigo',
   );
+  const [hexInput, setHexInput] = useState(
+    () => resolveCoverStyle(initialResolved.book?.coverAccent ?? 'indigo').body,
+  );
+  const [hexError, setHexError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(initialResolved.error);
   const [isDragging, setIsDragging] = useState(false);
+
+  const recentAccentsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void getRecentCoverAccents(3).then((recent) => {
+      if (!active) return;
+      recentAccentsRef.current = recent;
+      if (initialResolved.book) {
+        const picked = pickRandomCoverAccent(recent);
+        setCoverAccent(picked);
+        setHexInput(COVER_PRESETS[picked].body);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [initialResolved.book]);
 
   // Paste tab state
   const [pastePlain, setPastePlain] = useState(initialPasteText);
@@ -115,14 +145,52 @@ export function ImporterModal({
   }, []);
 
   const applyImported = (book: ImportedBook) => {
-    setImported(book);
+    const picked = pickRandomCoverAccent(recentAccentsRef.current);
+    setImported({ ...book, coverAccent: picked });
     setTitle(book.title);
     setAuthor(book.author ?? '');
     setTagsText(book.tags.join(', '));
-    setCoverAccent(book.coverAccent);
+    setCoverAccent(picked);
+    setHexInput(COVER_PRESETS[picked].body);
+    setHexError(null);
     setError(null);
     setTidiedPreview(null);
     setTidyAccepted(false);
+  };
+
+  const handleSelectCoverPreset = (accent: CoverAccent) => {
+    setCoverAccent(accent);
+    setHexInput(COVER_PRESETS[accent].body);
+    setHexError(null);
+  };
+
+  const handleCoverPickerChange = (rawHex: string) => {
+    const normalized = normalizeHexColor(rawHex);
+    if (!normalized) return;
+    setCoverAccent(normalized);
+    setHexInput(normalized);
+    setHexError(null);
+  };
+
+  const handleCoverHexChange = (rawValue: string) => {
+    setHexInput(rawValue);
+    const trimmed = rawValue.trim();
+    if (!trimmed) {
+      setHexError('Enter a 6-digit hex color like #3B5B6E.');
+      return;
+    }
+    const normalized = normalizeHexColor(trimmed);
+    if (normalized) {
+      setCoverAccent(normalized);
+      setHexError(null);
+    } else {
+      setHexError('Enter a 6-digit hex color like #3B5B6E.');
+    }
+  };
+
+  const handleRandomizeCover = () => {
+    const next = pickRandomCoverAccent([coverAccent, ...recentAccentsRef.current]);
+    handleSelectCoverPreset(next);
   };
 
   const handleFileList = async (files: FileList | null) => {
@@ -268,6 +336,20 @@ export function ImporterModal({
 
   const handleSave = async () => {
     if (!imported) return;
+    if (hexError) return;
+
+    let finalCover = coverAccent.trim();
+    if (!isCoverPreset(finalCover.toLowerCase())) {
+      const normalized = normalizeHexColor(finalCover);
+      if (!normalized || !isValidHexColor(normalized)) {
+        setHexError('Enter a 6-digit hex color like #3B5B6E.');
+        return;
+      }
+      finalCover = normalized;
+    } else {
+      finalCover = finalCover.toLowerCase();
+    }
+
     const cleanTitle = title.trim() || imported.title;
     const tags = Array.from(
       new Set(
@@ -283,7 +365,7 @@ export function ImporterModal({
         title: cleanTitle,
         author: author.trim() || null,
         tags,
-        coverAccent,
+        coverAccent: finalCover,
       });
 
       const firstBody = imported.chapters[0]?.contentMarkdown ?? '';
@@ -307,15 +389,19 @@ export function ImporterModal({
       toast({
         message: `Added "${saved.title}" (${countLabel}).`,
         tone: 'success',
-        durationMs: 5000,
-        actionLabel: 'Open reader',
-        actionHref: `/library/${saved.id}`,
+        durationMs: 7000,
+        actions: [
+          { label: 'View index', href: `/library/${saved.id}` },
+          { label: 'Read now', href: `/library/${saved.id}/read`, primary: true },
+        ],
       });
       onSaved(saved);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save this book.');
     }
   };
+
+  const coverPreview = resolveCoverStyle(coverAccent);
 
   const previewHtml = useMemo(() => {
     if (!imported?.chapters[0]) return '';
@@ -551,34 +637,114 @@ export function ImporterModal({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-1.5">
-                  <span className="mr-1 text-[12px] font-medium text-[var(--ink-secondary)]">
-                    Cover
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
+                    Cover color
                   </span>
-                  {COVER_ACCENTS.map((accent) => (
-                    <button
-                      key={accent}
-                      type="button"
-                      onClick={() => setCoverAccent(accent)}
-                      aria-label={COVER_ACCENT_HEX[accent].label}
-                      title={COVER_ACCENT_HEX[accent].label}
-                      style={{ backgroundColor: COVER_ACCENT_HEX[accent].body }}
-                      className={`h-5 w-5 rounded border transition-transform duration-150 ${
-                        coverAccent === accent
-                          ? 'scale-110 border-[var(--accent-lamp)]'
-                          : 'border-[rgba(255,255,255,0.14)]'
-                      }`}
-                    />
-                  ))}
+                  <div className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
+                    {imported.chapters.length === 1
+                      ? '1 chapter'
+                      : `${imported.chapters.length} chapters`}{' '}
+                    · {formatWordCount(imported.totalWordCount)}
+                  </div>
                 </div>
 
-                <div className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
-                  {imported.chapters.length === 1
-                    ? '1 chapter'
-                    : `${imported.chapters.length} chapters`}{' '}
-                  · {formatWordCount(imported.totalWordCount)}
+                <div className="grid w-fit grid-cols-7 gap-2">
+                  {COVER_ACCENTS.map((accent) => {
+                    const preset = COVER_PRESETS[accent];
+                    const selected = coverAccent.toLowerCase() === accent;
+                    return (
+                      <button
+                        key={accent}
+                        type="button"
+                        onClick={() => handleSelectCoverPreset(accent)}
+                        aria-label={preset.label}
+                        aria-pressed={selected}
+                        title={preset.label}
+                        style={{ backgroundColor: preset.body }}
+                        className={`h-7 w-7 cursor-pointer rounded-md border transition-transform duration-150 hover:scale-105 active:scale-[0.94] ${
+                          selected
+                            ? 'scale-105 border-[var(--accent-lamp)] ring-2 ring-[var(--accent-lamp)] ring-offset-2 ring-offset-[var(--bg-elevated)]'
+                            : 'border-[rgba(255,255,255,0.14)]'
+                        }`}
+                      />
+                    );
+                  })}
                 </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <label
+                    htmlFor="import-book-color-picker"
+                    className="relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-[6px] border"
+                    style={{
+                      backgroundColor: coverPreview.body,
+                      borderColor: coverPreview.rim,
+                    }}
+                    title="Pick custom color"
+                  >
+                    <input
+                      id="import-book-color-picker"
+                      type="color"
+                      aria-label="Pick custom cover color"
+                      value={coverPreview.body}
+                      onChange={(e) => handleCoverPickerChange(e.target.value)}
+                      className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                    />
+                  </label>
+
+                  <input
+                    id="import-book-hex-input"
+                    type="text"
+                    maxLength={7}
+                    spellCheck={false}
+                    autoComplete="off"
+                    aria-label="Custom cover hex color"
+                    aria-invalid={Boolean(hexError)}
+                    value={hexInput}
+                    onChange={(e) => handleCoverHexChange(e.target.value)}
+                    onBlur={() => {
+                      const normalized = normalizeHexColor(hexInput);
+                      if (normalized) {
+                        setHexInput(normalized);
+                        setHexError(null);
+                      }
+                    }}
+                    placeholder="#3B5B6E"
+                    className="tnum h-8 w-[108px] rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-inset)] px-2.5 font-mono text-[12px] text-[var(--ink-primary)] uppercase placeholder:text-[var(--ink-muted)] focus:border-[var(--border-focus)] focus:outline-none"
+                  />
+
+                  <span
+                    style={{
+                      backgroundColor: coverPreview.body,
+                      borderColor: coverPreview.rim,
+                      color: coverPreview.inkPrimary,
+                    }}
+                    className="relative inline-flex h-8 min-w-0 flex-1 items-center overflow-hidden rounded-[6px] border pr-2 pl-4 text-[11.5px] font-medium"
+                    aria-label="Cover contrast preview"
+                  >
+                    <span
+                      aria-hidden="true"
+                      style={{ backgroundColor: coverPreview.spine }}
+                      className="pointer-events-none absolute inset-y-0 left-0 w-[10px] border-r border-[rgba(255,255,255,0.12)]"
+                    />
+                    <span className="truncate">Preview</span>
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={handleRandomizeCover}
+                    aria-label="Randomize cover color"
+                    title="Randomize cover color"
+                    className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] transition-colors duration-150 hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)] active:scale-[0.95]"
+                  >
+                    <Shuffle size={14} strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                </div>
+
+                {hexError ? (
+                  <p className="text-[12px] text-[var(--state-danger)]">{hexError}</p>
+                ) : null}
               </div>
 
               {/* Optional pre-save Tidy controls */}

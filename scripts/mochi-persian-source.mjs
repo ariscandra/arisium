@@ -8,7 +8,7 @@
  *   - Classic Persian pink nose + soft mauve-taupe :3 smile & fluffy whisker pads
  *   - Sculpted front legs separated by a deep shadow cleft, recessed haunch, subtle paw toes
  *
- * Composes all 14 canonical clips via part-patching from 4 mass-locked base postures
+ * Composes all 19 canonical clips via part-patching from 4 mass-locked base postures
  * (`sit_front`, `stand_side`, `loaf_curl`, `belly_up`) on a 32x32 grid
  * (facing right, grounded at y = 30, flip axis centered at x = 16).
  *
@@ -223,7 +223,15 @@ function drawPersianHead(g, ox, oy, opts = {}) {
     setPx(g, ox + 8, oy + 8, 'r');
     setPx(g, ox + 7, oy + 9, 'r');
     setPx(g, ox + 8, oy + 9, 't');
-  } else if (mouth === 'nibble' || mouth === 'yawn') {
+  } else if (mouth === 'yawn') {
+    // Cozy wide-open pink Persian yawn
+    setPx(g, ox + 6, oy + 8, 't');
+    setPx(g, ox + 7, oy + 8, 'r');
+    setPx(g, ox + 8, oy + 8, 'r');
+    setPx(g, ox + 9, oy + 8, 't');
+    setPx(g, ox + 7, oy + 9, 'r');
+    setPx(g, ox + 8, oy + 9, 'r');
+  } else if (mouth === 'nibble') {
     setPx(g, ox + 7, oy + 8, 'r');
     setPx(g, ox + 8, oy + 8, 'r');
     setPx(g, ox + 7, oy + 9, 't');
@@ -274,6 +282,7 @@ function buildSitFront(opts = {}) {
     leftPawLift = 0,
     rightPawLift = 0,
     chestLift = 0,
+    groomPawPhase = null, // null | 0 | 1 | 2 | 3 lifted right front paw grooming cheek
   } = opts;
 
   const g = blankGrid();
@@ -362,6 +371,49 @@ function buildSitFront(opts = {}) {
 
   // 3. Lush Persian head (ox = 9 -> interior x = 9..24, center 16.5; oy = 5 -> outline top y = 4)
   drawPersianHead(g, 9 + headDx, 5 + headDy - chestLift, headOpts);
+
+  // Optional lifted right front paw grooming right cheek tuft (GROOM_PAW)
+  if (groomPawPhase !== null) {
+    // Tuck right front ankle slightly inward while paw lifts to face
+    stamp(g, 19, 27, [
+      'smms',
+      'dssd',
+      'ddsd',
+    ]);
+    if (groomPawPhase === 0) {
+      // f0: paw lifted beneath right cheek, clear shadow rim + pink bean pad
+      stamp(g, 19, 14, [
+        ' drtw',
+        'dswww',
+        'dsmwm',
+        ' dddd',
+      ]);
+    } else if (groomPawPhase === 1) {
+      // f1: paw presses gently into right cheek tuft as head dips
+      stamp(g, 19, 13, [
+        ' drtw',
+        'dswww',
+        'dsmwm',
+        ' dddd',
+      ]);
+    } else if (groomPawPhase === 2) {
+      // f2: paw swipes 1px outward along cheek fur
+      stamp(g, 20, 13, [
+        ' drtw',
+        'dswww',
+        'dsmwm',
+        ' dddd',
+      ]);
+    } else if (groomPawPhase === 3) {
+      // f3: paw lowers halfway across chest ruff with clear underside shadow
+      stamp(g, 19, 17, [
+        ' smwm',
+        'dsrtw',
+        'dsmwm',
+        ' dddd',
+      ]);
+    }
+  }
 
   return addCardinalOutline(g);
 }
@@ -736,7 +788,7 @@ function buildHeldFrame(sway) {
   return addCardinalOutline(g);
 }
 
-// ---------------- Compose All 14 Canonical Clips ----------------
+// ---------------- Compose All 19 Canonical Clips ----------------
 
 export function buildAllPersianClips() {
   const clips = {
@@ -995,6 +1047,171 @@ export function buildAllPersianClips() {
         headOpts: { eyeStyle: 'calm' },
       }),
     ],
+
+    // 15. GROOM_PAW (sit_front, 4f @ 200ms: lifts right paw to lick & swipe cheek tuft)
+    groom_paw: [
+      buildSitFront({
+        groomPawPhase: 0,
+        headOpts: { eyeStyle: 'calm' },
+      }),
+      buildSitFront({
+        groomPawPhase: 1,
+        headDy: 1,
+        headOpts: { eyeStyle: 'half', extraBlush: true },
+      }),
+      buildSitFront({
+        groomPawPhase: 2,
+        headOpts: { eyeStyle: 'closed', cheekPuff: true, extraBlush: true },
+      }),
+      buildSitFront({
+        groomPawPhase: 3,
+        tailShift: 1,
+        headOpts: { eyeStyle: 'half' },
+      }),
+    ],
+
+    // 16. LOAF_AWAKE (loaf_curl, 4f @ 420ms: plush tucked loaf with open sapphire eyes)
+    loaf_awake: [
+      buildLoafCurl({
+        breathe: 0,
+        tailTuck: 0,
+        headOpts: { eyeStyle: 'calm' },
+      }),
+      buildLoafCurl({
+        breathe: 1,
+        tailTuck: 0,
+        headOpts: { eyeStyle: 'half' },
+      }),
+      buildLoafCurl({
+        breathe: 1,
+        tailTuck: 0,
+        headOpts: { eyeStyle: 'calm', earRightDx: 1 },
+      }),
+      buildLoafCurl({
+        breathe: 0,
+        tailTuck: 1,
+        headOpts: { eyeStyle: 'calm' },
+      }),
+    ],
+
+    // 17. HEAD_TILT (sit_front, 3f @ 240ms: asymmetric curious head tilt + sapphire glance)
+    head_tilt: [
+      buildSitFront({
+        headDx: 1,
+        headOpts: {
+          eyeStyle: 'wide',
+          earLeftDy: 1,
+          earRightDy: -1,
+          cheekPuff: true,
+        },
+      }),
+      buildSitFront({
+        headDx: 1,
+        tailShift: -1,
+        headOpts: {
+          eyeStyle: 'glance_right',
+          earLeftDy: 1,
+          earRightDy: -1,
+          cheekPuff: true,
+        },
+      }),
+      buildSitFront({
+        headDx: 1,
+        headOpts: {
+          eyeStyle: 'wide',
+          earLeftDy: 0,
+          earRightDy: -1,
+          cheekPuff: true,
+        },
+      }),
+    ],
+
+    // 18. POUNCE_WIGGLE (stand_side, 4f @ 110ms: crouched haunch wiggle & tail swish)
+    pounce_wiggle: [
+      buildStandSide({
+        squashTorso: true,
+        tailDx: 0,
+        tailDy: 0,
+        headOpts: { earLeftDx: -1, earRightDx: -1, eyeStyle: 'wide' },
+        paws: {
+          bf: { dx: 0, lift: 0 },
+          bn: { dx: 0, lift: 0 },
+          fn: { dx: 0, lift: 0 },
+          ff: { dx: 0, lift: 0 },
+        },
+      }),
+      buildStandSide({
+        squashTorso: true,
+        tailDx: 1,
+        tailDy: -1,
+        headOpts: { earLeftDx: -1, earRightDx: -1, eyeStyle: 'wide' },
+        paws: {
+          bf: { dx: 1, lift: 1 },
+          bn: { dx: 0, lift: 0 },
+          fn: { dx: 0, lift: 0 },
+          ff: { dx: 0, lift: 0 },
+        },
+      }),
+      buildStandSide({
+        squashTorso: true,
+        tailDx: 0,
+        tailDy: 1,
+        headOpts: { earLeftDx: -1, earRightDx: -1, eyeStyle: 'wide' },
+        paws: {
+          bf: { dx: 0, lift: 0 },
+          bn: { dx: 1, lift: 1 },
+          fn: { dx: 0, lift: 0 },
+          ff: { dx: 0, lift: 0 },
+        },
+      }),
+      buildStandSide({
+        squashTorso: true,
+        tailDx: 1,
+        tailDy: 0,
+        headOpts: { earLeftDx: -1, earRightDx: -1, eyeStyle: 'wide' },
+        paws: {
+          bf: { dx: 1, lift: 0 },
+          bn: { dx: 0, lift: 0 },
+          fn: { dx: 1, lift: 0 },
+          ff: { dx: 0, lift: 0 },
+        },
+      }),
+    ],
+
+    // 19. YAWN_SIT (sit_front, 4f @ 220ms, one-shot: seated cozy yawn into :3 smile)
+    yawn_sit: [
+      buildSitFront({
+        headOpts: { eyeStyle: 'half' },
+      }),
+      buildSitFront({
+        breathe: 1,
+        headOpts: {
+          eyeStyle: 'closed',
+          mouth: 'yawn',
+          earLeftDx: -1,
+          earRightDx: 1,
+          earLeftDy: 1,
+          earRightDy: 1,
+        },
+      }),
+      buildSitFront({
+        breathe: 1,
+        headDy: 1,
+        headOpts: {
+          eyeStyle: 'closed',
+          mouth: 'nibble',
+          earLeftDx: -1,
+          earRightDx: 1,
+        },
+      }),
+      buildSitFront({
+        headOpts: {
+          eyeStyle: 'happy',
+          mouth: 'none',
+          extraBlush: true,
+        },
+      }),
+    ],
   };
 
   return Object.fromEntries(
@@ -1017,6 +1234,11 @@ export const CLIP_FPS = {
   held: 5,
   attentive_chat: 5,
   alert_look: 6,
+  groom_paw: 5,
+  loaf_awake: 2,
+  head_tilt: 4,
+  pounce_wiggle: 9,
+  yawn_sit: 5,
 };
 
 function savePalJson(filePath, pal) {

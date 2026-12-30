@@ -6,7 +6,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type MutableRefObject,
 } from 'react';
+import { EditorState } from '@tiptap/pm/state';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
 import { BubbleMenu } from '@tiptap/react/menus';
 import StarterKit from '@tiptap/starter-kit';
@@ -39,6 +41,19 @@ import { validateSafeHttpUrl } from '@/components/notes/note-utils';
 
 export type EditorMode = 'write' | 'source' | 'read';
 
+export interface TiptapEditorHandle {
+  flush: () => string;
+  switchDocument: (nextDocKey: string, nextMarkdown: string) => void;
+}
+
+export function createFreshEditorState(state: EditorState): EditorState {
+  return EditorState.create({
+    doc: state.doc,
+    schema: state.schema,
+    plugins: state.plugins,
+  });
+}
+
 export interface TiptapMarkdownEditorProps {
   value: string;
   onChange: (markdown: string) => void;
@@ -54,6 +69,7 @@ export interface TiptapMarkdownEditorProps {
   onBlur?: () => void;
   showToolbar?: boolean;
   editorRefCallback?: (flush: () => string) => void;
+  handleRef?: MutableRefObject<TiptapEditorHandle | null>;
   focusTrigger?: number;
   className?: string;
 }
@@ -121,6 +137,7 @@ export function TiptapMarkdownEditor({
   onBlur,
   showToolbar = true,
   editorRefCallback,
+  handleRef,
   focusTrigger = 0,
   className = '',
 }: TiptapMarkdownEditorProps) {
@@ -130,6 +147,7 @@ export function TiptapMarkdownEditor({
 
   const modeRef = useRef<EditorMode>(mode);
   const prevModeRef = useRef<EditorMode>(mode);
+  const activeDocKeyRef = useRef<string | null>(null);
   const lastEmittedRef = useRef<string>(value);
   const latestValueRef = useRef<string>(value);
   const lastAppliedRevisionRef = useRef<number>(externalRevision);
@@ -386,10 +404,10 @@ export function TiptapMarkdownEditor({
     },
   });
 
-  // Expose synchronous flush getter so parent can read latest markdown on unmount / Cmd+S.
+  // Expose synchronous flush getter and imperative document switch handle so
+  // parent can flush the outgoing note BEFORE ProseMirror loads the incoming note.
   useEffect(() => {
-    if (!editorRefCallback) return;
-    editorRefCallback(() => {
+    const flush = () => {
       if (modeRef.current === 'source') {
         return latestValueRef.current;
       }
@@ -397,8 +415,36 @@ export function TiptapMarkdownEditor({
         return editor.getMarkdown();
       }
       return lastEmittedRef.current;
-    });
-  }, [editor, editorRefCallback]);
+    };
+
+    const switchDocument = (nextDocKey: string, nextMarkdown: string) => {
+      activeDocKeyRef.current = nextDocKey;
+      lastEmittedRef.current = nextMarkdown;
+      latestValueRef.current = nextMarkdown;
+      if (editor && !editor.isDestroyed) {
+        editor.commands.setContent(nextMarkdown, {
+          contentType: 'markdown',
+          emitUpdate: false,
+        });
+        const freshState = createFreshEditorState(editor.state);
+        editor.view.updateState(freshState);
+      }
+      setSlash(INITIAL_SLASH_STATE);
+      setBubbleLinkOpen(false);
+    };
+
+    editorRefCallback?.(flush);
+
+    if (handleRef) {
+      handleRef.current = { flush, switchDocument };
+      return () => {
+        if (handleRef.current?.switchDocument === switchDocument) {
+          handleRef.current = null;
+        }
+      };
+    }
+    return undefined;
+  }, [editor, editorRefCallback, handleRef]);
 
   // Bidirectional mode switching.
   useEffect(() => {
