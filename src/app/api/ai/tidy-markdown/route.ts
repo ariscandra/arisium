@@ -21,43 +21,118 @@ const TIDY_INSTRUCTIONS = [
   '- Restore clean ATX heading hierarchy (#, ##, ###).',
   '- Separate dialogue turns and paragraphs cleanly.',
   '- Normalize scene breaks (---) and lists/tables into valid GFM Markdown.',
+  '- Decode stray HTML entities (&amp;, &nbsp;, &quot;, &#39;) into plain UTF-8 characters outside code blocks.',
   'Strictly forbidden:',
   '- Do not summarize, omit, paraphrase, translate, or censor any sentence.',
   '- Do not add commentary, preambles, apologies, or wrapping code fences.',
+  '- Do not introduce HTML entities or unnecessary prose backslash escapes (\\&, \\\', \\").',
   '- Output only the tidied Markdown text.',
 ].join('\n');
 
 const OCR_EXTRA_INSTRUCTIONS =
   '\nFor OCR input, also repair obvious stray hyphenated line-break splits while preserving original wording and spelling.';
 
-function chunkMarkdown(input: string): Array<{ context: string; body: string }> {
-  if (input.length <= CHUNK_LIMIT) {
+function splitIntoFenceSafeBlocks(input: string): string[] {
+  const lines = input.replace(/\r\n/g, '\n').split('\n');
+  const blocks: string[] = [];
+  let buf: string[] = [];
+  let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+
+  const flushProse = () => {
+    if (buf.length === 0) return;
+    const text = buf.join('\n').trim();
+    if (text) blocks.push(text);
+    buf = [];
+  };
+
+  for (const line of lines) {
+    if (!inFence) {
+      const btMatch = line.match(/^ {0,3}(`{3,})([^`]*)$/);
+      const tildeMatch = !btMatch ? line.match(/^ {0,3}(~{3,})(.*)$/) : null;
+      const openMatch = btMatch ?? tildeMatch;
+
+      if (openMatch) {
+        flushProse();
+        inFence = true;
+        fenceChar = openMatch[1][0];
+        fenceLen = openMatch[1].length;
+        buf.push(line);
+        continue;
+      }
+
+      if (line.trim() === '') {
+        flushProse();
+      } else {
+        buf.push(line);
+      }
+    } else {
+      buf.push(line);
+      const closeMatch = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (
+        closeMatch &&
+        closeMatch[1][0] === fenceChar &&
+        closeMatch[1].length >= fenceLen
+      ) {
+        blocks.push(buf.join('\n'));
+        buf = [];
+        inFence = false;
+        fenceChar = '';
+        fenceLen = 0;
+      }
+    }
+  }
+
+  if (buf.length > 0) {
+    const tail = inFence ? buf.join('\n') : buf.join('\n').trim();
+    if (tail) blocks.push(tail);
+  }
+
+  return blocks;
+}
+
+function isFencedBlock(block: string): boolean {
+  return /^ {0,3}(?:`{3,}|~{3,})/.test(block);
+}
+
+function chunkMarkdown(
+  input: string,
+  chunkLimit = CHUNK_LIMIT,
+): Array<{ context: string; body: string }> {
+  if (input.length <= chunkLimit) {
     return [{ context: '', body: input }];
   }
 
-  const paragraphs = input.split(/\n{2,}/);
+  const blocks = splitIntoFenceSafeBlocks(input);
   const chunks: Array<{ context: string; body: string }> = [];
   let current: string[] = [];
   let currentLen = 0;
-  let lastParagraph = '';
+  let lastContext = '';
 
   const flush = () => {
     const body = current.join('\n\n').trim();
     if (!body) return;
-    chunks.push({ context: lastParagraph, body });
-    lastParagraph = current[current.length - 1]?.trim() ?? '';
+    chunks.push({ context: lastContext, body });
+    const tail = current[current.length - 1]?.trim() ?? '';
+    // Avoid placing an oversized fenced code block into <previous_context>.
+    lastContext =
+      isFencedBlock(tail) && tail.length > 1_500
+        ? ''
+        : tail.length > 1_500
+          ? tail.slice(-1_500)
+          : tail;
     current = [];
     currentLen = 0;
   };
 
-  for (const para of paragraphs) {
-    const trimmed = para.trim();
-    if (!trimmed) continue;
-    if (currentLen > 0 && currentLen + trimmed.length + 2 > CHUNK_LIMIT) {
+  for (const block of blocks) {
+    if (!block.trim()) continue;
+    if (currentLen > 0 && currentLen + block.length + 2 > chunkLimit) {
       flush();
     }
-    current.push(trimmed);
-    currentLen += trimmed.length + 2;
+    current.push(block);
+    currentLen += block.length + 2;
   }
   flush();
 

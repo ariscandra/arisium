@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useRouter } from 'next/navigation';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ArrowUpRight,
@@ -42,7 +42,6 @@ import type { Note, NoteKind } from '@/lib/types';
 
 export function NotesWorkspaceIndex() {
   const router = useRouter();
-  const searchParams = useSearchParams();
   const isMac = useIsMac();
   const { toast, undoToast } = useToast();
   const isNarrow = useIsNarrowViewport();
@@ -68,15 +67,17 @@ export function NotesWorkspaceIndex() {
     router.push(`/notes/${created.id}`);
   }, [router]);
 
-  // Honor ?new=1 from Quick Capture or external links.
+  // Honor ?new=1 from Quick Capture or external links without suspending on initial route mount.
   useEffect(() => {
-    if (searchParams.get('new') !== '1' || autoCreatedRef.current) return;
+    if (autoCreatedRef.current || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('new') !== '1') return;
     autoCreatedRef.current = true;
     void (async () => {
       const created = await createBlankNote();
       router.replace(`/notes/${created.id}`);
     })();
-  }, [searchParams, router]);
+  }, [router]);
 
   useHotkey('n', () => void handleCreateNote(), { allowInInput: false });
   useHotkey('alt+n', () => void handleCreateNote(), { allowInInput: true });
@@ -219,7 +220,7 @@ export function NotesWorkspaceIndex() {
   );
 
   return (
-    <div className="mx-auto flex h-[calc(100dvh-var(--utility-height)-var(--ledge-height)-48px)] min-h-[520px] w-full max-w-[1040px] overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-glass)] backdrop-blur-md">
+    <div className="mx-auto flex h-[calc(100dvh-var(--utility-height)-var(--ledge-height)-48px)] min-h-[520px] w-full max-w-[1040px] overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-desk)]">
       <NotesBinder
         notes={notes}
         collapsed={binderCollapsed}

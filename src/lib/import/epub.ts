@@ -4,6 +4,7 @@ import {
   htmlToMarkdown,
   type SanitizerInstance,
 } from '@/lib/import/sanitize';
+import { cleanPlainText } from '@/lib/text/clean-markdown';
 
 export interface EpubImportOptions {
   parseHtml?: (html: string) => Document;
@@ -95,7 +96,8 @@ function extractChapterHtml(rawXhtml: string, parseHtml: (html: string) => Docum
     doc.querySelector('h1') ??
     doc.querySelector('h2') ??
     doc.querySelector('title');
-  const title = titleEl?.textContent?.replace(/\s+/g, ' ').trim() || null;
+  const title =
+    cleanPlainText((titleEl?.textContent ?? '').replace(/\s+/g, ' ')) || null;
 
   const body = doc.body ?? doc.documentElement;
   if (!body) return { title, html: '' };
@@ -143,16 +145,18 @@ export async function importEpubBuffer(
   const subjectEls = getElementsByLocalName(opfDoc, 'subject');
 
   const title =
-    titleEl?.textContent?.replace(/\s+/g, ' ').trim() || stripExtension(fileName);
+    cleanPlainText((titleEl?.textContent ?? '').replace(/\s+/g, ' ')) ||
+    cleanPlainText(stripExtension(fileName));
   const authors = creatorEls
-    .map((el) => el.textContent?.trim() ?? '')
+    .map((el) => cleanPlainText(el.textContent ?? ''))
     .filter(Boolean);
   const author = authors.length > 0 ? Array.from(new Set(authors)).join(', ') : null;
-  const summary = descriptionEl?.textContent?.replace(/\s+/g, ' ').trim() || null;
+  const summary =
+    cleanPlainText((descriptionEl?.textContent ?? '').replace(/\s+/g, ' ')) || null;
   const tags = Array.from(
     new Set(
       subjectEls
-        .map((el) => el.textContent?.trim() ?? '')
+        .map((el) => cleanPlainText(el.textContent ?? ''))
         .filter(Boolean),
     ),
   ).slice(0, 12);

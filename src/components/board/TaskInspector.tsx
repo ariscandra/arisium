@@ -1,13 +1,13 @@
 'use client';
 
+import { Trash2, X } from 'lucide-react';
 import {
-  CalendarCheck,
-  ExternalLink,
-  Plus,
-  Trash2,
-  X,
-} from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react';
 import {
   BOARD_COLUMNS,
   PRIORITY_OPTIONS,
@@ -15,6 +15,12 @@ import {
   toLocalDateInputValue,
   toLocalTimeInputValue,
 } from '@/components/board/board-utils';
+import { SettingSwitch } from '@/components/settings/SettingSwitch';
+import {
+  DatePickerPopover,
+  TimePickerPopover,
+} from '@/components/ui/DatePickerPopover';
+import { AppTooltip, TooltipGroup } from '@/components/ui/Tooltip';
 import type { Task, TaskColumnId, TaskPriority } from '@/lib/types';
 
 export interface TaskInspectorProps {
@@ -43,6 +49,25 @@ export interface TaskInspectorProps {
   onDelete: (task: Task) => void;
 }
 
+const STATUS_DOT_COLOR: Record<TaskColumnId, string> = {
+  todo: '#8E95A8',
+  in_progress: '#F2B866',
+  done: '#74C992',
+};
+
+const PRIORITY_DOT_COLOR: Record<TaskPriority, string> = {
+  low: '#8E95A8',
+  medium: '#F2B866',
+  high: '#EE7B7B',
+};
+
+const PRIORITY_ACTIVE_CLASS: Record<TaskPriority, string> = {
+  low: 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)]',
+  medium:
+    'border-[var(--border-warm)] bg-[var(--accent-lamp-soft)] text-[var(--accent-lamp)]',
+  high: 'border-[rgba(238,123,123,0.48)] bg-[var(--state-danger-bg)] text-[var(--state-danger)]',
+};
+
 export function TaskInspector({
   task,
   focusDueDate,
@@ -52,7 +77,12 @@ export function TaskInspector({
   onOpenGoogleCalendar,
   onDelete,
 }: TaskInspectorProps) {
-  const dueDateInputRef = useRef<HTMLInputElement | null>(null);
+  const dueDateTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const notesRef = useRef<HTMLTextAreaElement | null>(null);
+  const tagInputRef = useRef<HTMLInputElement | null>(null);
+  const statusRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const priorityRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
   const [titleDraft, setTitleDraft] = useState(task?.title ?? '');
   const [descDraft, setDescDraft] = useState(task?.description ?? '');
   const [tagDraft, setTagDraft] = useState('');
@@ -67,20 +97,25 @@ export function TaskInspector({
       : '09:00',
   );
 
+  // Focus due date trigger when opened via "Set due date"
   useEffect(() => {
-    if (!task) return;
-    if (focusDueDate) {
-      const id = requestAnimationFrame(() => {
-        dueDateInputRef.current?.focus();
-      });
-      return () => cancelAnimationFrame(id);
-    }
-    return undefined;
+    if (!task || !focusDueDate) return;
+    const id = requestAnimationFrame(() => {
+      dueDateTriggerRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(id);
   }, [task, focusDueDate]);
 
-  if (!task) return null;
+  // Fallback auto-grow sizing for engines without CSS `field-sizing: content`
+  useEffect(() => {
+    const el = notesRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(180, Math.max(68, el.scrollHeight))}px`;
+  }, [descDraft]);
 
-  const commitTitle = () => {
+  const commitTitle = useCallback(() => {
+    if (!task) return;
     const trimmed = titleDraft.trim();
     if (!trimmed) {
       setTitleDraft(task.title);
@@ -93,9 +128,10 @@ export function TaskInspector({
         { syncCalendar: task.syncToCalendar && task.dueAt !== null },
       );
     }
-  };
+  }, [task, titleDraft, onUpdate]);
 
-  const commitDescription = () => {
+  const commitDescription = useCallback(() => {
+    if (!task) return;
     const next = descDraft.trim() ? descDraft : null;
     if (next !== task.description) {
       onUpdate(
@@ -104,7 +140,30 @@ export function TaskInspector({
         { syncCalendar: task.syncToCalendar && task.dueAt !== null },
       );
     }
-  };
+  }, [task, descDraft, onUpdate]);
+
+  // Layered Escape: ignore events already handled by DatePickerPopover / TimePickerPopover
+  useEffect(() => {
+    if (!task) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (event.defaultPrevented) return;
+      if (
+        event.target instanceof Element &&
+        event.target.closest('[data-date-picker-popup="true"]')
+      ) {
+        return;
+      }
+      commitTitle();
+      commitDescription();
+      event.preventDefault();
+      onClose();
+    };
+    document.addEventListener('keydown', onKeyDown, false);
+    return () => document.removeEventListener('keydown', onKeyDown, false);
+  }, [task, commitTitle, commitDescription, onClose]);
+
+  if (!task) return null;
 
   const handleDateChange = (nextDate: string) => {
     setDateStr(nextDate);
@@ -154,11 +213,19 @@ export function TaskInspector({
     }
   };
 
-  const handleAddTag = () => {
-    const clean = tagDraft.trim().replace(/^#+/, '').toLowerCase();
-    if (!clean) return;
-    if (!task.tags.includes(clean)) {
-      onUpdate(task, { tags: [...task.tags, clean].slice(0, 12) });
+  const commitTags = (rawItems: readonly string[]) => {
+    const nextTags = [...task.tags];
+    let changed = false;
+    for (const raw of rawItems) {
+      if (nextTags.length >= 12) break;
+      const clean = raw.trim().replace(/^#+/, '').toLowerCase();
+      if (clean && !nextTags.includes(clean)) {
+        nextTags.push(clean);
+        changed = true;
+      }
+    }
+    if (changed) {
+      onUpdate(task, { tags: nextTags });
     }
     setTagDraft('');
   };
@@ -178,23 +245,119 @@ export function TaskInspector({
     );
   };
 
-  const syncStatusLabel = (() => {
+  const handleStatusKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    let nextIndex = -1;
+    if (event.key === 'ArrowRight') {
+      nextIndex = (index + 1) % BOARD_COLUMNS.length;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = (index - 1 + BOARD_COLUMNS.length) % BOARD_COLUMNS.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = BOARD_COLUMNS.length - 1;
+    }
+    if (nextIndex === -1) return;
+    event.preventDefault();
+    const nextCol = BOARD_COLUMNS[nextIndex].id;
+    onUpdate(
+      task,
+      { columnId: nextCol },
+      { syncCalendar: task.syncToCalendar && task.dueAt !== null },
+    );
+    statusRefs.current[nextIndex]?.focus();
+  };
+
+  const handlePriorityKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    let nextIndex = -1;
+    if (event.key === 'ArrowRight') {
+      nextIndex = (index + 1) % PRIORITY_OPTIONS.length;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = (index - 1 + PRIORITY_OPTIONS.length) % PRIORITY_OPTIONS.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = PRIORITY_OPTIONS.length - 1;
+    }
+    if (nextIndex === -1) return;
+    event.preventDefault();
+    onUpdate(task, { priority: PRIORITY_OPTIONS[nextIndex].id });
+    priorityRefs.current[nextIndex]?.focus();
+  };
+
+  const gcalAdornment = (() => {
     if (task.dueAt === null) {
-      return 'Add a due date to push this task to Google Calendar.';
+      return (
+        <span className="font-mono text-[11px] text-[var(--ink-muted)]">
+          Needs due date
+        </span>
+      );
     }
     if (task.gcalSyncStatus === 'synced' && task.gcalEventId) {
-      return 'In Google Calendar';
+      return (
+        <button
+          type="button"
+          onClick={onOpenGoogleCalendar}
+          className="cursor-pointer text-[11.5px] font-medium text-[var(--state-info)] hover:underline"
+        >
+          Synced -&gt;
+        </button>
+      );
     }
     if (task.gcalSyncStatus === 'pending') {
-      return 'Syncing to Google Calendar';
+      return (
+        <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--accent-lamp)]">
+          <span
+            className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-lamp)]"
+            aria-hidden="true"
+          />
+          <span>Syncing</span>
+        </span>
+      );
     }
     if (task.gcalSyncStatus === 'reconnect_needed') {
-      return 'Calendar needs reconnect';
+      return (
+        <button
+          type="button"
+          onClick={() => onPushCalendar(task)}
+          className="cursor-pointer text-[11.5px] font-medium text-[var(--accent-lamp)] hover:underline"
+        >
+          Reconnect
+        </button>
+      );
     }
     if (task.gcalSyncStatus === 'error') {
-      return task.gcalLastError || 'Could not reach Google Calendar.';
+      return (
+        <TooltipGroup>
+          <AppTooltip
+            content={task.gcalLastError || 'Could not reach Google Calendar.'}
+            side="top"
+          >
+            <button
+              type="button"
+              onClick={() => onPushCalendar(task)}
+              className="cursor-pointer text-[11.5px] font-medium text-[var(--state-danger)] hover:underline"
+            >
+              Retry
+            </button>
+          </AppTooltip>
+        </TooltipGroup>
+      );
     }
-    return task.syncToCalendar ? 'Ready to push' : 'Local only';
+    return (
+      <button
+        type="button"
+        onClick={() => onPushCalendar(task)}
+        className="cursor-pointer text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors duration-120 hover:text-[var(--accent-lamp)]"
+      >
+        Push
+      </button>
+    );
   })();
 
   return (
@@ -203,285 +366,292 @@ export function TaskInspector({
       aria-label="Task details"
       aria-modal="false"
       data-lenis-prevent
-      className="task-inspector fixed top-[calc(var(--utility-height)+8px)] right-2 bottom-[8px] z-[var(--z-chat-drawer)] flex w-[min(360px,calc(100vw-16px))] flex-col overflow-hidden rounded-[12px] border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] shadow-[0_18px_44px_rgba(0,0,0,0.72)] backdrop-blur-[20px] transition-[opacity,transform] duration-[220ms] ease-[var(--ease-drawer)]"
+      className="task-inspector fixed top-[calc(var(--utility-height)+12px)] right-3 z-[var(--z-chat-drawer)] flex max-h-[calc(100dvh-var(--utility-height)-var(--ledge-height)-84px)] w-[min(352px,calc(100vw-24px))] flex-col overflow-hidden rounded-[12px] border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] shadow-[0_18px_44px_rgba(0,0,0,0.72)] backdrop-blur-[20px] transition-[opacity,transform] duration-[160ms] ease-[var(--ease-out-snappy)] max-sm:right-2 max-sm:left-2 max-sm:mx-auto max-sm:w-[min(352px,calc(100vw-16px))]"
     >
-      <div className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4">
-        <span className="text-[11px] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase">
-          Task details
+      {/* Compact Header (h-10) */}
+      <div className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4">
+        <span className="font-pixel text-[10px] leading-[1.2] font-normal tracking-[0.06em] text-[var(--ink-muted)] uppercase">
+          TASK DETAILS
         </span>
         <button
           type="button"
           aria-label="Close task details"
-          onClick={onClose}
+          onClick={() => {
+            commitTitle();
+            commitDescription();
+            onClose();
+          }}
           className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] text-[var(--ink-secondary)] transition-colors duration-150 hover:bg-[rgba(255,255,255,0.06)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
         >
           <X size={15} strokeWidth={1.75} aria-hidden="true" />
         </button>
       </div>
 
-      <div
-        data-lenis-prevent
-        className="flex-1 space-y-5 overflow-y-auto px-4 pt-4 pb-[var(--bottom-safe-area)]"
-      >
-        {/* Title */}
-        <div className="space-y-1.5">
-          <label
-            htmlFor="inspector-task-title"
-            className="text-[11px] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase"
+      {/* Compact Auto-Hugging Body */}
+      <div data-lenis-prevent className="flex-1 space-y-3 overflow-y-auto px-4 py-3">
+        {/* Borderless-until-focus inline title */}
+        <input
+          id="inspector-task-title"
+          type="text"
+          aria-label="Task title"
+          value={titleDraft}
+          onChange={(event) => setTitleDraft(event.target.value)}
+          onBlur={commitTitle}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.currentTarget.blur();
+            }
+          }}
+          className="-mx-2 w-[calc(100%+16px)] rounded-[6px] border border-transparent bg-transparent px-2 py-1 text-[15.5px] leading-[1.32] font-semibold text-[var(--ink-primary)] outline-none transition-colors duration-150 hover:border-[var(--border-subtle)] focus:border-[var(--border-focus)] focus:bg-[var(--bg-inset)]"
+        />
+
+        {/* Status 3-Segment OLED Pill Bar */}
+        <div className="space-y-1">
+          <span className="block font-pixel text-[10px] leading-[1.2] tracking-[0.06em] text-[var(--ink-muted)] uppercase">
+            STATUS
+          </span>
+          <div
+            role="radiogroup"
+            aria-label="Task status"
+            className="grid h-8 grid-cols-3 gap-0.5 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5"
           >
-            Title
-          </label>
-          <input
-            id="inspector-task-title"
-            type="text"
-            value={titleDraft}
-            onChange={(event) => setTitleDraft(event.target.value)}
-            onBlur={commitTitle}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.currentTarget.blur();
-              }
-            }}
-            className="w-full rounded-[7px] border border-[var(--border-default)] bg-[var(--bg-inset)] px-3 py-2 text-[14.5px] font-medium text-[var(--ink-primary)] outline-none transition-colors duration-150 focus:border-[var(--border-focus)]"
-          />
-        </div>
-
-        {/* Column & Priority */}
-        <div className="grid grid-cols-2 gap-3">
-          <div className="space-y-1.5">
-            <label
-              htmlFor="inspector-task-column"
-              className="text-[11px] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase"
-            >
-              Column
-            </label>
-            <select
-              id="inspector-task-column"
-              value={task.columnId}
-              onChange={(event) => {
-                const nextCol = event.target.value as TaskColumnId;
-                onUpdate(
-                  task,
-                  { columnId: nextCol },
-                  { syncCalendar: task.syncToCalendar && task.dueAt !== null },
-                );
-              }}
-              className="h-9 w-full cursor-pointer rounded-[7px] border border-[var(--border-default)] bg-[var(--bg-inset)] px-2.5 text-[13px] font-medium text-[var(--ink-primary)] outline-none transition-colors duration-150 focus:border-[var(--border-focus)]"
-            >
-              {BOARD_COLUMNS.map((col) => (
-                <option key={col.id} value={col.id}>
-                  {col.titleCase}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="space-y-1.5">
-            <label
-              htmlFor="inspector-task-priority"
-              className="text-[11px] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase"
-            >
-              Priority
-            </label>
-            <select
-              id="inspector-task-priority"
-              value={task.priority}
-              onChange={(event) =>
-                onUpdate(task, {
-                  priority: event.target.value as TaskPriority,
-                })
-              }
-              className="h-9 w-full cursor-pointer rounded-[7px] border border-[var(--border-default)] bg-[var(--bg-inset)] px-2.5 text-[13px] font-medium text-[var(--ink-primary)] outline-none transition-colors duration-150 focus:border-[var(--border-focus)]"
-            >
-              {PRIORITY_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+            {BOARD_COLUMNS.map((col, index) => {
+              const active = task.columnId === col.id;
+              return (
+                <button
+                  key={col.id}
+                  ref={(node) => {
+                    statusRefs.current[index] = node;
+                  }}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  tabIndex={active ? 0 : -1}
+                  onClick={() =>
+                    onUpdate(
+                      task,
+                      { columnId: col.id },
+                      {
+                        syncCalendar:
+                          task.syncToCalendar && task.dueAt !== null,
+                      },
+                    )
+                  }
+                  onKeyDown={(event) => handleStatusKeyDown(event, index)}
+                  className={`inline-flex h-[26px] cursor-pointer items-center justify-center gap-1.5 rounded-[5px] border px-1.5 text-[12px] font-medium whitespace-nowrap transition-colors duration-120 ${
+                    active
+                      ? 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]'
+                      : 'border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    style={{ backgroundColor: STATUS_DOT_COLOR[col.id] }}
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      active ? 'opacity-100' : 'opacity-60'
+                    }`}
+                  />
+                  <span className="truncate">{col.titleCase}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* Due Date & Time */}
+        {/* Priority 3-Segment OLED Pill Bar */}
+        <div className="space-y-1">
+          <span className="block font-pixel text-[10px] leading-[1.2] tracking-[0.06em] text-[var(--ink-muted)] uppercase">
+            PRIORITY
+          </span>
+          <div
+            role="radiogroup"
+            aria-label="Task priority"
+            className="grid h-8 grid-cols-3 gap-0.5 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5"
+          >
+            {PRIORITY_OPTIONS.map((opt, index) => {
+              const active = task.priority === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  ref={(node) => {
+                    priorityRefs.current[index] = node;
+                  }}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  tabIndex={active ? 0 : -1}
+                  onClick={() => onUpdate(task, { priority: opt.id })}
+                  onKeyDown={(event) => handlePriorityKeyDown(event, index)}
+                  className={`inline-flex h-[26px] cursor-pointer items-center justify-center gap-1.5 rounded-[5px] border px-2 text-[12px] font-medium whitespace-nowrap transition-colors duration-120 ${
+                    active
+                      ? PRIORITY_ACTIVE_CLASS[opt.id]
+                      : 'border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    style={{ backgroundColor: PRIORITY_DOT_COLOR[opt.id] }}
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      active ? 'opacity-100' : 'opacity-60'
+                    }`}
+                  />
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Schedule Block */}
         <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <label
-              htmlFor="inspector-task-due"
-              className="text-[11px] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase"
-            >
-              Due date
-            </label>
-            {dateStr ? (
-              <button
-                type="button"
-                onClick={() => handleDateChange('')}
-                className="cursor-pointer text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-              >
-                Clear date
-              </button>
-            ) : null}
-          </div>
+          <span className="block font-pixel text-[10px] leading-[1.2] tracking-[0.06em] text-[var(--ink-muted)] uppercase">
+            SCHEDULE
+          </span>
 
-          <input
-            ref={dueDateInputRef}
-            id="inspector-task-due"
-            type="date"
-            value={dateStr}
-            onChange={(event) => handleDateChange(event.target.value)}
-            className="tnum h-9 w-full rounded-[7px] border border-[var(--border-default)] bg-[var(--bg-inset)] px-3 font-mono text-[12.5px] text-[var(--ink-primary)] outline-none transition-colors duration-150 focus:border-[var(--border-focus)]"
-          />
-
-          <div className="flex items-center justify-between gap-3">
-            <label className="flex cursor-pointer items-center gap-2 text-[13px] text-[var(--ink-secondary)]">
-              <input
-                type="checkbox"
-                checked={task.isAllDay}
-                onChange={(event) => handleAllDayToggle(event.target.checked)}
-                className="h-3.5 w-3.5 accent-[var(--accent-lamp)]"
-              />
-              <span>All day</span>
-            </label>
-
-            {!task.isAllDay ? (
-              <input
-                type="time"
-                aria-label="Due time"
+          <div className="flex items-center gap-1.5">
+            <DatePickerPopover
+              id="inspector-task-due"
+              value={dateStr}
+              onChange={handleDateChange}
+              triggerRef={dueDateTriggerRef}
+              ariaLabel="Due date"
+            />
+            {dateStr && !task.isAllDay ? (
+              <TimePickerPopover
                 value={timeStr}
-                onChange={(event) => handleTimeChange(event.target.value)}
-                className="tnum h-8 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-inset)] px-2 font-mono text-[12px] text-[var(--ink-primary)] outline-none focus:border-[var(--border-focus)]"
+                onChange={handleTimeChange}
+                ariaLabel="Due time"
               />
             ) : null}
           </div>
-        </div>
 
-        {/* Google Calendar Sync */}
-        <div className="space-y-2.5 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-3">
-          <div className="flex items-center justify-between gap-2">
-            <label className="flex cursor-pointer items-center gap-2 text-[13px] font-medium text-[var(--ink-primary)]">
-              <input
-                type="checkbox"
-                checked={task.syncToCalendar}
-                onChange={(event) => handleCalendarToggle(event.target.checked)}
-                className="h-3.5 w-3.5 accent-[var(--accent-lamp)]"
+          <div className="divide-y divide-[var(--border-subtle)] rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-inset)]/70 px-3 py-0.5">
+            <div className={!dateStr ? 'opacity-55' : undefined}>
+              <SettingSwitch
+                id="inspector-all-day"
+                label="All day"
+                checked={task.isAllDay}
+                disabled={!dateStr}
+                onChange={handleAllDayToggle}
               />
-              <span>Push to Google Calendar</span>
-            </label>
-          </div>
+            </div>
 
-          <p className="text-[12px] leading-[1.4] text-[var(--ink-secondary)]">
-            {syncStatusLabel}
-          </p>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {task.dueAt !== null &&
-            task.gcalSyncStatus === 'synced' &&
-            task.gcalEventId ? (
-              <button
-                type="button"
-                onClick={onOpenGoogleCalendar}
-                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-medium text-[var(--state-info)] transition-colors duration-150 hover:border-[var(--state-info)] active:scale-[0.97]"
-              >
-                <CalendarCheck size={13} strokeWidth={1.75} aria-hidden="true" />
-                <span>Open in Google Calendar</span>
-                <ExternalLink size={11} strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            ) : null}
-
-            {task.dueAt !== null && task.gcalSyncStatus !== 'synced' ? (
-              <button
-                type="button"
-                onClick={() => onPushCalendar(task)}
-                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-medium text-[var(--ink-primary)] transition-colors duration-150 hover:border-[var(--border-warm)] active:scale-[0.97]"
-              >
-                <span>
-                  {task.gcalSyncStatus === 'error' ||
-                  task.gcalSyncStatus === 'reconnect_needed'
-                    ? 'Retry calendar sync'
-                    : 'Push to calendar'}
-                </span>
-              </button>
-            ) : null}
+            <SettingSwitch
+              id="inspector-gcal-sync"
+              label="Google Calendar"
+              labelAdornment={gcalAdornment}
+              checked={task.syncToCalendar}
+              onChange={handleCalendarToggle}
+            />
           </div>
         </div>
 
-        {/* Description */}
-        <div className="space-y-1.5">
+        {/* Auto-Growing Notes */}
+        <div className="space-y-1">
           <label
             htmlFor="inspector-task-desc"
-            className="text-[11px] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase"
+            className="block font-pixel text-[10px] leading-[1.2] tracking-[0.06em] text-[var(--ink-muted)] uppercase"
           >
-            Notes
+            NOTES
           </label>
           <textarea
+            ref={notesRef}
             id="inspector-task-desc"
-            rows={4}
+            rows={2}
             placeholder="Add context, links, or checklist notes."
             value={descDraft}
             onChange={(event) => setDescDraft(event.target.value)}
             onBlur={commitDescription}
             data-lenis-prevent
-            className="w-full resize-y rounded-[7px] border border-[var(--border-default)] bg-[var(--bg-inset)] px-3 py-2 text-[13.5px] leading-[1.5] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none transition-colors duration-150 focus:border-[var(--border-focus)]"
+            className="max-h-[180px] min-h-[68px] w-full resize-none overflow-y-auto rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-2.5 py-2 text-[13px] leading-[1.5] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none transition-colors duration-150 [field-sizing:content] focus:border-[var(--border-focus)]"
           />
         </div>
 
-        {/* Tags */}
-        <div className="space-y-2">
-          <span className="block text-[11px] font-semibold tracking-[0.07em] text-[var(--ink-muted)] uppercase">
-            Tags
-          </span>
-
-          {task.tags.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5">
-              {task.tags.map((tag) => (
-                <button
-                  key={tag}
-                  type="button"
-                  title={`Remove #${tag}`}
-                  onClick={() => handleRemoveTag(tag)}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-[4px] bg-[var(--accent-collar)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--ink-primary)] transition-colors duration-150 hover:bg-[var(--accent-collar-hover)]"
-                >
-                  <span>#{tag}</span>
-                  <X size={11} strokeWidth={2} aria-hidden="true" />
-                </button>
-              ))}
-            </div>
-          ) : null}
-
-          <form
-            className="flex items-center gap-1.5"
-            onSubmit={(event) => {
-              event.preventDefault();
-              handleAddTag();
-            }}
+        {/* Unified Inline Tag Chip-Input */}
+        <div className="space-y-1">
+          <label
+            htmlFor="inspector-task-tags"
+            className="block font-pixel text-[10px] leading-[1.2] tracking-[0.06em] text-[var(--ink-muted)] uppercase"
           >
-            <input
-              type="text"
-              placeholder="Add tag"
-              value={tagDraft}
-              onChange={(event) => setTagDraft(event.target.value)}
-              className="h-8 flex-1 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-inset)] px-2.5 text-[12.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--border-focus)]"
-            />
-            <button
-              type="submit"
-              className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 text-[12px] font-medium text-[var(--ink-primary)] transition-colors duration-150 hover:border-[var(--border-warm)] active:scale-[0.97]"
-            >
-              <Plus size={13} strokeWidth={2} aria-hidden="true" />
-              <span>Add</span>
-            </button>
-          </form>
-        </div>
-
-        {/* Delete */}
-        <div className="border-t border-[var(--border-subtle)] pt-4">
-          <button
-            type="button"
-            onClick={() => onDelete(task)}
-            className="inline-flex h-8 w-full cursor-pointer items-center justify-center gap-1.5 rounded-[7px] border border-[var(--border-subtle)] bg-transparent text-[13px] font-medium text-[var(--state-danger)] transition-colors duration-150 hover:bg-[var(--state-danger-bg)] active:scale-[0.97]"
+            TAGS
+          </label>
+          <div
+            onClick={() => tagInputRef.current?.focus()}
+            className="flex min-h-8 cursor-text flex-wrap items-center gap-1 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-2 py-1 transition-colors duration-150 focus-within:border-[var(--border-focus)]"
           >
-            <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
-            <span>Delete task</span>
-          </button>
+            {task.tags.map((tag) => (
+              <button
+                key={tag}
+                type="button"
+                aria-label={`Remove tag ${tag}`}
+                title={`Remove #${tag}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  handleRemoveTag(tag);
+                }}
+                className="inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-[4px] bg-[var(--accent-collar)] px-1.5 text-[11.5px] font-medium text-[var(--ink-primary)] transition-colors duration-120 hover:bg-[var(--accent-collar-hover)]"
+              >
+                <span>#{tag}</span>
+                <X size={10} strokeWidth={2.2} aria-hidden="true" />
+              </button>
+            ))}
+
+            {task.tags.length < 12 ? (
+              <input
+                ref={tagInputRef}
+                id="inspector-task-tags"
+                type="text"
+                placeholder="Add tag"
+                value={tagDraft}
+                onChange={(event) => {
+                  const raw = event.target.value;
+                  if (raw.includes(',')) {
+                    const parts = raw.split(',');
+                    const last = parts.pop() ?? '';
+                    commitTags(parts);
+                    setTagDraft(last);
+                  } else {
+                    setTagDraft(raw);
+                  }
+                }}
+                onBlur={() => {
+                  if (tagDraft.trim()) {
+                    commitTags([tagDraft]);
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ',') {
+                    event.preventDefault();
+                    commitTags([tagDraft]);
+                  } else if (
+                    event.key === 'Backspace' &&
+                    tagDraft.length === 0 &&
+                    task.tags.length > 0
+                  ) {
+                    event.preventDefault();
+                    handleRemoveTag(task.tags[task.tags.length - 1]);
+                  }
+                }}
+                className="h-[22px] min-w-[72px] flex-1 bg-transparent text-[12.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none"
+              />
+            ) : null}
+          </div>
         </div>
+      </div>
+
+      {/* Pinned Footer (h-10) */}
+      <div className="flex h-10 shrink-0 items-center justify-between border-t border-[var(--border-subtle)] px-4">
+        <button
+          type="button"
+          onClick={() => onDelete(task)}
+          className="-ml-2 inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6px] px-2 text-[12.5px] font-medium text-[var(--ink-muted)] transition-colors duration-150 hover:bg-[var(--state-danger-bg)] hover:text-[var(--state-danger)] active:scale-[0.97]"
+        >
+          <Trash2 size={13} strokeWidth={1.75} aria-hidden="true" />
+          <span>Delete task</span>
+        </button>
+        <span className="font-mono text-[10.5px] text-[var(--ink-muted)]">
+          Esc to close
+        </span>
       </div>
     </aside>
   );

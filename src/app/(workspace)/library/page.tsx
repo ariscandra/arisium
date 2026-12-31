@@ -7,30 +7,35 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent,
 } from 'react';
-import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useLiveQuery } from 'dexie-react-hooks';
+import { Popover } from '@base-ui/react/popover';
 import {
   ArrowUp,
-  Bookmark,
+  Check,
+  ChevronDown,
   Grid2x2,
   List,
   Plus,
   Search,
   Settings,
-  Tag,
   Upload,
+  X,
 } from 'lucide-react';
-import { BookCard, formatShortProgress } from '@/components/library/BookCard';
+import { BookCard } from '@/components/library/BookCard';
+import { BookListRow } from '@/components/library/BookListRow';
 import { EditBookPopover } from '@/components/library/EditBookPopover';
 import {
   ImporterModal,
   type ImporterTab,
 } from '@/components/library/ImporterModal';
+import { LibraryTagsPopover } from '@/components/library/LibraryTagsPopover';
 import { RoomCanvas } from '@/components/shell/RoomCanvas';
 import { AppContextMenu, type ContextMenuEntry } from '@/components/ui/ContextMenu';
 import { GlideHighlightList } from '@/components/ui/GlideHighlightList';
+import { ModalPortal } from '@/components/ui/ModalPortal';
 import { RevealGrid } from '@/components/ui/RevealGrid';
 import { AppTooltip, TooltipGroup } from '@/components/ui/Tooltip';
 import { db } from '@/lib/db/dexie';
@@ -40,8 +45,12 @@ import {
   checkBookForUpdatesNow,
   enqueueAutoChecksForLibrary,
 } from '@/lib/import/chapter-sync';
-import { formatWordCount } from '@/lib/import/sanitize';
-import { resolveCoverStyle } from '@/lib/library/cover-utils';
+import {
+  computeTagFacets,
+  filterLibraryDocs,
+  type LibraryStatusFilter,
+  type TagMatchMode,
+} from '@/lib/library/tag-filter';
 import {
   formatShortcut,
   isEditableTarget,
@@ -51,9 +60,22 @@ import {
 import { useToast } from '@/lib/hooks/use-toast';
 import type { LibraryItem } from '@/lib/types';
 
-type ShelfFilter = 'all' | 'reading' | 'bookmarked';
 type ShelfSort = 'recent_read' | 'recent_added' | 'title' | 'words';
 type ViewMode = 'grid' | 'list';
+
+const SORT_OPTIONS: ReadonlyArray<{ id: ShelfSort; label: string }> = [
+  { id: 'recent_read', label: 'Recently read' },
+  { id: 'recent_added', label: 'Recently added' },
+  { id: 'title', label: 'Title A-Z' },
+  { id: 'words', label: 'Word count' },
+];
+
+const SORT_COLLISION_PADDING = {
+  top: 8,
+  right: 8,
+  bottom: 56,
+  left: 8,
+};
 
 function formatRelativeDate(epoch: number | null): string {
   if (!epoch) return 'Unread';
@@ -75,8 +97,9 @@ function LibraryShelfContent() {
   const isMac = useIsMac();
   const { toast, undoToast } = useToast();
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const statusButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  // Metadata-only shelf query: never touches documentChapters on shelf render!
+  // Metadata-only shelf query: never touches documentChapters on shelf render.
   const allDocs = useLiveQuery(
     async () => {
       const rows = await db.documents.toArray();
@@ -87,10 +110,12 @@ function LibraryShelfContent() {
   );
 
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<ShelfFilter>('all');
-  const [selectedTag, setSelectedTag] = useState<string | null>(null);
-  const [tagMenuOpen, setTagMenuOpen] = useState(false);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<LibraryStatusFilter>('all');
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [tagMatchMode, setTagMatchMode] = useState<TagMatchMode>('all');
   const [sort, setSort] = useState<ShelfSort>('recent_read');
+  const [sortOpen, setSortOpen] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
 
   const [importerOpen, setImporterOpen] = useState(false);
@@ -234,16 +259,9 @@ function LibraryShelfContent() {
     };
   }, [importerOpen, toast]);
 
-  const allTags = useMemo(() => {
-    const set = new Set<string>();
-    for (const doc of allDocs) {
-      for (const t of doc.tags) set.add(t);
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [allDocs]);
-
   const readingCount = useMemo(
-    () => allDocs.filter((d) => d.scrollProgress > 0 && d.scrollProgress < 1).length,
+    () =>
+      allDocs.filter((d) => d.scrollProgress > 0 && d.scrollProgress < 1).length,
     [allDocs],
   );
   const bookmarkedCount = useMemo(
@@ -251,26 +269,20 @@ function LibraryShelfContent() {
     [allDocs],
   );
 
+  const tagFacets = useMemo(
+    () => computeTagFacets(allDocs, statusFilter, selectedTags),
+    [allDocs, statusFilter, selectedTags],
+  );
+
   const filteredDocs = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const list = allDocs.filter((doc) => {
-      if (filter === 'reading' && !(doc.scrollProgress > 0 && doc.scrollProgress < 1)) {
-        return false;
-      }
-      if (filter === 'bookmarked' && !doc.isBookmarked) {
-        return false;
-      }
-      if (selectedTag && !doc.tags.includes(selectedTag)) {
-        return false;
-      }
-      if (!needle) return true;
-      const inTitle = doc.title.toLowerCase().includes(needle);
-      const inAuthor = (doc.author ?? '').toLowerCase().includes(needle);
-      const inTags = doc.tags.some((t) => t.toLowerCase().includes(needle));
-      return inTitle || inAuthor || inTags;
+    const matched = filterLibraryDocs(allDocs, {
+      statusFilter,
+      query,
+      selectedTags,
+      matchMode: tagMatchMode,
     });
 
-    return [...list].sort((a, b) => {
+    return [...matched].sort((a, b) => {
       if (sort === 'recent_read') {
         const diff = (b.lastReadAt ?? 0) - (a.lastReadAt ?? 0);
         return diff !== 0 ? diff : b.createdAt - a.createdAt;
@@ -279,7 +291,27 @@ function LibraryShelfContent() {
       if (sort === 'title') return a.title.localeCompare(b.title);
       return b.wordCount - a.wordCount;
     });
-  }, [allDocs, filter, selectedTag, query, sort]);
+  }, [allDocs, statusFilter, query, selectedTags, tagMatchMode, sort]);
+
+  const handleToggleTag = useCallback((tag: string) => {
+    setSelectedTags((prev) =>
+      prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag],
+    );
+  }, []);
+
+  const handleRemoveTag = useCallback((tag: string) => {
+    setSelectedTags((prev) => prev.filter((item) => item !== tag));
+  }, []);
+
+  const handleClearTags = useCallback(() => {
+    setSelectedTags([]);
+  }, []);
+
+  const handleClearAllFilters = useCallback(() => {
+    setStatusFilter('all');
+    setQuery('');
+    setSelectedTags([]);
+  }, []);
 
   const handleToggleBookmark = useCallback(async (doc: LibraryItem) => {
     await mutateLocal('documents', doc.id, (prev, now) => {
@@ -330,6 +362,46 @@ function LibraryShelfContent() {
     [toast],
   );
 
+  const statusSegments = useMemo(
+    () =>
+      [
+        { id: 'all' as const, label: 'All', count: allDocs.length },
+        { id: 'reading' as const, label: 'Reading', count: readingCount },
+        {
+          id: 'bookmarked' as const,
+          label: 'Bookmarked',
+          count: bookmarkedCount,
+        },
+      ] as const,
+    [allDocs.length, readingCount, bookmarkedCount],
+  );
+
+  const handleStatusKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    let nextIndex = -1;
+    if (event.key === 'ArrowRight') {
+      nextIndex = (index + 1) % statusSegments.length;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = (index - 1 + statusSegments.length) % statusSegments.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = statusSegments.length - 1;
+    }
+    if (nextIndex === -1) return;
+    event.preventDefault();
+    setStatusFilter(statusSegments[nextIndex].id);
+    statusButtonRefs.current[nextIndex]?.focus();
+  };
+
+  const activeSortLabel =
+    SORT_OPTIONS.find((opt) => opt.id === sort)?.label ?? 'Recently read';
+
+  const hasAnyActiveFilter =
+    statusFilter !== 'all' || query.trim().length > 0 || selectedTags.length > 0;
+
   const emptyCanvasMenu = useMemo<ContextMenuEntry[]>(
     () => [
       {
@@ -377,8 +449,8 @@ function LibraryShelfContent() {
       className="min-h-[calc(100dvh-160px)]"
     >
       <div className="view-canvas mx-auto w-full max-w-[1000px] space-y-5">
-        {/* Header row */}
-        <header className="flex flex-wrap items-center justify-between gap-3">
+        {/* Row 1: Header + Search + Import (uniform h-8 controls) */}
+        <header className="flex flex-wrap items-center justify-between gap-2.5 sm:flex-nowrap">
           <div className="flex items-baseline gap-3">
             <h1 className="font-pixel text-[20px] leading-[1.2] font-normal tracking-[0.02em] text-[var(--ink-primary)]">
               Reading library
@@ -388,173 +460,279 @@ function LibraryShelfContent() {
             </span>
           </div>
 
-          <div className="flex items-center gap-2.5">
-            <div className="relative">
-              <Search
-                size={14}
-                strokeWidth={1.75}
-                className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-[var(--ink-muted)]"
-                aria-hidden="true"
-              />
-              <input
-                ref={searchInputRef}
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search books"
-                aria-label="Search library"
-                className="h-8 w-[220px] rounded-md border border-[var(--border-default)] bg-[var(--bg-inset)] pr-3 pl-8 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none transition-colors duration-150 focus:border-[var(--border-focus)]"
-              />
-            </div>
+          <button
+            type="button"
+            onClick={() => openImporter('file')}
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[7px] bg-[var(--accent-lamp)] px-3 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97] sm:order-3"
+          >
+            <Plus size={14} strokeWidth={2.2} aria-hidden="true" />
+            <span>Import</span>
+          </button>
 
-            <button
-              type="button"
-              onClick={() => openImporter('file')}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent-lamp)] px-3 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
-            >
-              <Plus size={14} strokeWidth={2.2} aria-hidden="true" />
-              <span>Import</span>
-            </button>
+          <div className="relative w-full sm:order-2 sm:ml-auto sm:w-[196px] lg:w-[232px]">
+            <Search
+              size={14}
+              strokeWidth={1.75}
+              className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-[var(--ink-muted)]"
+              aria-hidden="true"
+            />
+            <input
+              ref={searchInputRef}
+              type="text"
+              role="searchbox"
+              value={query}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setSearchFocused(false)}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search books"
+              aria-label="Search library"
+              className="h-8 w-full appearance-none rounded-[7px] border border-[var(--border-default)] bg-[var(--bg-inset)] pr-8 pl-8 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none transition-colors duration-150 focus:border-[var(--border-focus)]"
+            />
+            {query.length > 0 ? (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => {
+                  setQuery('');
+                  searchInputRef.current?.focus();
+                }}
+                className="absolute top-1/2 right-1 inline-flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-[var(--ink-muted)] transition-colors duration-120 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+              >
+                <X size={13} strokeWidth={2} aria-hidden="true" />
+              </button>
+            ) : !searchFocused ? (
+              <kbd
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-[var(--border-subtle)] bg-[var(--bg-desk)] px-1.5 py-0.5 font-mono text-[10.5px] leading-none text-[var(--ink-muted)]"
+              >
+                /
+              </kbd>
+            ) : null}
           </div>
         </header>
 
-        {/* Filters, sort, view mode */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { id: 'all', label: 'All', count: allDocs.length },
-                { id: 'reading', label: 'Reading', count: readingCount },
-                { id: 'bookmarked', label: 'Bookmarked', count: bookmarkedCount },
-              ] as const
-            ).map((pill) => {
-              const active = filter === pill.id && !selectedTag;
-              return (
-                <button
-                  key={pill.id}
-                  type="button"
-                  onClick={() => {
-                    setFilter(pill.id);
-                    setSelectedTag(null);
-                  }}
-                  className={`tnum inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors duration-150 ${
-                    active
-                      ? 'border-[var(--border-warm)] bg-[var(--accent-lamp-soft)] text-[var(--accent-lamp)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)]'
-                  }`}
-                >
-                  <span>{pill.label}</span>
-                  <span className="font-mono text-[11px] opacity-80">{pill.count}</span>
-                </button>
-              );
-            })}
+        {/* Row 2: Composable Status bar + Tags popover + OLED Sort + Grid/List toggle */}
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 lg:flex-nowrap">
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="radiogroup"
+                aria-label="Filter by reading status"
+                className="inline-flex h-8 items-center rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5"
+              >
+                {statusSegments.map((segment, index) => {
+                  const active = statusFilter === segment.id;
+                  return (
+                    <button
+                      key={segment.id}
+                      ref={(node) => {
+                        statusButtonRefs.current[index] = node;
+                      }}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      tabIndex={active ? 0 : -1}
+                      onClick={() => setStatusFilter(segment.id)}
+                      onKeyDown={(event) => handleStatusKeyDown(event, index)}
+                      className={`tnum inline-flex h-[26px] cursor-pointer items-center gap-1.5 rounded-[5px] border px-2.5 text-[12px] font-medium transition-colors duration-120 ${
+                        active
+                          ? 'border-[var(--border-warm)]/60 bg-[var(--bg-surface)] text-[var(--accent-lamp)]'
+                          : 'border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      <span>{segment.label}</span>
+                      <span className="font-mono text-[11px] opacity-75 max-[380px]:hidden">
+                        {segment.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
 
-            {allTags.length > 0 ? (
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setTagMenuOpen((v) => !v)}
-                  className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors duration-150 ${
-                    selectedTag
-                      ? 'border-[var(--border-warm)] bg-[var(--accent-lamp-soft)] text-[var(--accent-lamp)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)]'
-                  }`}
-                >
-                  <Tag size={12} strokeWidth={1.75} aria-hidden="true" />
-                  <span>{selectedTag ?? 'Tags'}</span>
-                </button>
+              {tagFacets.length > 0 ? (
+                <LibraryTagsPopover
+                  facets={tagFacets}
+                  selectedTags={selectedTags}
+                  matchMode={tagMatchMode}
+                  onToggleTag={handleToggleTag}
+                  onMatchModeChange={setTagMatchMode}
+                  onClearTags={handleClearTags}
+                />
+              ) : null}
+            </div>
 
-                {tagMenuOpen ? (
-                  <div
-                    role="menu"
-                    className="absolute top-9 left-0 z-[var(--z-popover)] min-w-[160px] rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] p-1 shadow-[0_12px_28px_rgba(0,0,0,0.72)] backdrop-blur-xl"
+            <div className="ml-auto flex items-center gap-2">
+              <Popover.Root open={sortOpen} onOpenChange={setSortOpen}>
+                <Popover.Trigger
+                  type="button"
+                  aria-label={`Sort books: ${activeSortLabel}`}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
+                >
+                  <span className="text-[var(--ink-muted)]">Sort:</span>
+                  <span className="text-[var(--ink-primary)]">
+                    {activeSortLabel}
+                  </span>
+                  <ChevronDown
+                    size={12}
+                    strokeWidth={1.75}
+                    className={`opacity-75 transition-transform duration-150 ${
+                      sortOpen ? 'rotate-180' : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                </Popover.Trigger>
+
+                <Popover.Portal>
+                  <Popover.Positioner
+                    side="bottom"
+                    align="end"
+                    sideOffset={6}
+                    collisionPadding={SORT_COLLISION_PADDING}
+                    className="z-[var(--z-popover)] outline-none"
                   >
-                    <GlideHighlightList glideRadius="5px">
+                    <Popover.Popup
+                      aria-label="Sort order"
+                      className="popover w-[180px] rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] p-1 text-[var(--ink-primary)] shadow-[0_14px_34px_rgba(0,0,0,0.75)] backdrop-blur-xl outline-none origin-[var(--transform-origin)] transition-[opacity,transform] duration-[130ms] ease-[var(--ease-out-snappy)] data-[starting-style]:scale-[0.96] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.96] data-[ending-style]:opacity-0"
+                    >
+                      <GlideHighlightList glideRadius="5px">
+                        {SORT_OPTIONS.map((option) => {
+                          const active = sort === option.id;
+                          return (
+                            <button
+                              key={option.id}
+                              type="button"
+                              data-glide-item
+                              aria-pressed={active}
+                              onClick={() => {
+                                setSort(option.id);
+                                setSortOpen(false);
+                              }}
+                              className={`relative z-[1] flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-[5px] px-2.5 text-left text-[12.5px] font-medium transition-colors duration-100 ${
+                                active
+                                  ? 'text-[var(--accent-lamp)]'
+                                  : 'text-[var(--ink-primary)]'
+                              }`}
+                            >
+                              <span>{option.label}</span>
+                              {active ? (
+                                <Check
+                                  size={13}
+                                  strokeWidth={2}
+                                  className="shrink-0 text-[var(--accent-lamp)]"
+                                  aria-hidden="true"
+                                />
+                              ) : null}
+                            </button>
+                          );
+                        })}
+                      </GlideHighlightList>
+                    </Popover.Popup>
+                  </Popover.Positioner>
+                </Popover.Portal>
+              </Popover.Root>
+
+              <TooltipGroup>
+                <div className="inline-flex h-8 items-center rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5">
+                  <AppTooltip content="Grid view">
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('grid')}
+                      aria-label="Grid view"
+                      aria-pressed={viewMode === 'grid'}
+                      className={`inline-flex h-[26px] w-[28px] cursor-pointer items-center justify-center rounded-[5px] transition-colors duration-120 ${
+                        viewMode === 'grid'
+                          ? 'bg-[var(--bg-surface)] text-[var(--accent-lamp)]'
+                          : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      <Grid2x2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                    </button>
+                  </AppTooltip>
+                  <AppTooltip content="List view">
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('list')}
+                      aria-label="List view"
+                      aria-pressed={viewMode === 'list'}
+                      className={`inline-flex h-[26px] w-[28px] cursor-pointer items-center justify-center rounded-[5px] transition-colors duration-120 ${
+                        viewMode === 'list'
+                          ? 'bg-[var(--bg-surface)] text-[var(--accent-lamp)]'
+                          : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      <List size={14} strokeWidth={1.75} aria-hidden="true" />
+                    </button>
+                  </AppTooltip>
+                </div>
+              </TooltipGroup>
+            </div>
+          </div>
+
+          {/* Row 3: Conditional active tags strip (0px when no tags are selected) */}
+          {selectedTags.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {selectedTags.map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  aria-label={`Remove tag ${tag}`}
+                  onClick={() => handleRemoveTag(tag)}
+                  className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[5px] border border-[var(--border-warm)] bg-[var(--accent-lamp-soft)] px-2 text-[11.5px] font-medium text-[var(--accent-lamp)] transition-colors duration-120 hover:bg-[rgba(242,184,102,0.2)] active:scale-[0.97]"
+                >
+                  <span>#{tag}</span>
+                  <X size={11} strokeWidth={2} aria-hidden="true" />
+                </button>
+              ))}
+
+              {selectedTags.length >= 2 ? (
+                <div
+                  role="radiogroup"
+                  aria-label="Active tag match mode"
+                  className="ml-0.5 inline-flex h-6 items-center gap-0.5 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5 text-[11px]"
+                >
+                  <span className="px-1.5 text-[var(--ink-muted)]">Match:</span>
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'any', label: 'Any' },
+                    ] as const
+                  ).map((option) => {
+                    const active = tagMatchMode === option.id;
+                    return (
                       <button
+                        key={option.id}
                         type="button"
-                        data-glide-item
-                        onClick={() => {
-                          setSelectedTag(null);
-                          setTagMenuOpen(false);
-                        }}
-                        className="relative z-[1] flex h-7 w-full cursor-pointer items-center rounded px-2 text-left text-[12.5px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => setTagMatchMode(option.id)}
+                        className={`h-[18px] cursor-pointer rounded-[3px] px-1.5 font-medium transition-colors duration-100 ${
+                          active
+                            ? 'bg-[var(--bg-surface)] text-[var(--accent-lamp)]'
+                            : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                        }`}
                       >
-                        All tags
+                        {option.label}
                       </button>
-                      {allTags.map((tag) => (
-                        <button
-                          key={tag}
-                          type="button"
-                          data-glide-item
-                          onClick={() => {
-                            setSelectedTag(tag);
-                            setFilter('all');
-                            setTagMenuOpen(false);
-                          }}
-                          className={`relative z-[1] flex h-7 w-full cursor-pointer items-center rounded px-2 text-left text-[12.5px] ${
-                            selectedTag === tag
-                              ? 'bg-[rgba(242,184,102,0.06)] text-[var(--accent-lamp)]'
-                              : 'text-[var(--ink-primary)]'
-                          }`}
-                        >
-                          {tag}
-                        </button>
-                      ))}
-                    </GlideHighlightList>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
+                    );
+                  })}
+                </div>
+              ) : null}
 
-          <div className="flex items-center gap-2">
-            <select
-              value={sort}
-              onChange={(e) => setSort(e.target.value as ShelfSort)}
-              aria-label="Sort books"
-              className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[12px] font-medium text-[var(--ink-secondary)] outline-none focus:border-[var(--border-focus)]"
-            >
-              <option value="recent_read">Recently read</option>
-              <option value="recent_added">Recently added</option>
-              <option value="title">Title A-Z</option>
-              <option value="words">Word count</option>
-            </select>
-
-            <TooltipGroup>
-              <div className="inline-flex h-8 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5">
-                <AppTooltip content="Grid view">
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('grid')}
-                    aria-label="Grid view"
-                    aria-pressed={viewMode === 'grid'}
-                    className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded ${
-                      viewMode === 'grid'
-                        ? 'bg-[var(--bg-surface)] text-[var(--accent-lamp)]'
-                        : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
-                    }`}
-                  >
-                    <Grid2x2 size={14} strokeWidth={1.75} aria-hidden="true" />
-                  </button>
-                </AppTooltip>
-                <AppTooltip content="List view">
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('list')}
-                    aria-label="List view"
-                    aria-pressed={viewMode === 'list'}
-                    className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded ${
-                      viewMode === 'list'
-                        ? 'bg-[var(--bg-surface)] text-[var(--accent-lamp)]'
-                        : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
-                    }`}
-                  >
-                    <List size={14} strokeWidth={1.75} aria-hidden="true" />
-                  </button>
-                </AppTooltip>
+              <div className="ml-auto flex items-center gap-3">
+                <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
+                  {filteredDocs.length} of {allDocs.length}{' '}
+                  {allDocs.length === 1 ? 'book' : 'books'}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleClearTags}
+                  className="cursor-pointer text-[12px] font-medium text-[var(--ink-secondary)] transition-colors duration-120 hover:text-[var(--ink-primary)]"
+                >
+                  Clear
+                </button>
               </div>
-            </TooltipGroup>
-          </div>
+            </div>
+          ) : null}
         </div>
 
         {/* Empty shelf state */}
@@ -567,14 +745,14 @@ function LibraryShelfContent() {
               <button
                 type="button"
                 onClick={() => openImporter('file')}
-                className="h-8 rounded-md bg-[var(--accent-lamp)] px-3.5 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
+                className="h-8 cursor-pointer rounded-md bg-[var(--accent-lamp)] px-3.5 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
               >
                 Import file
               </button>
               <button
                 type="button"
                 onClick={() => openImporter('paste')}
-                className="h-8 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 text-[13px] font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:text-[var(--ink-primary)] active:scale-[0.97]"
+                className="h-8 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 text-[13px] font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:text-[var(--ink-primary)] active:scale-[0.97]"
               >
                 Paste text
               </button>
@@ -585,6 +763,15 @@ function LibraryShelfContent() {
             <p className="text-[13.5px] text-[var(--ink-secondary)]">
               No books match the current filter.
             </p>
+            {hasAnyActiveFilter ? (
+              <button
+                type="button"
+                onClick={handleClearAllFilters}
+                className="mt-3 inline-flex h-8 cursor-pointer items-center rounded-[7px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors duration-150 hover:border-[var(--border-warm)] active:scale-[0.97]"
+              >
+                Clear filters
+              </button>
+            ) : null}
           </div>
         ) : viewMode === 'grid' ? (
           <RevealGrid className="grid grid-cols-[repeat(auto-fill,minmax(172px,1fr))] gap-4">
@@ -621,74 +808,42 @@ function LibraryShelfContent() {
                 glideRadius="6px"
                 className="p-1"
               >
-                {filteredDocs.map((doc) => {
-                  const colors = resolveCoverStyle(doc.coverAccent);
-                  return (
-                    <Link
-                      key={doc.id}
-                      href={`/library/${doc.id}`}
-                      role="listitem"
-                      data-glide-item
-                      className="relative z-[1] grid grid-cols-[minmax(200px,2fr)_minmax(100px,1fr)_64px_76px_76px_112px_92px] items-center rounded-[6px] text-left transition-colors duration-100"
-                    >
-                      <span className="flex min-w-0 items-center gap-2.5 px-3 py-2 font-serif text-[14.5px] font-medium text-[var(--ink-primary)]">
-                        <span
-                          style={{ backgroundColor: colors.body }}
-                          className="h-4 w-1.5 shrink-0 rounded-sm"
-                          aria-hidden="true"
-                        />
-                        <span className="truncate">{doc.title}</span>
-                        {doc.isBookmarked ? (
-                          <Bookmark
-                            size={12}
-                            className="shrink-0 fill-[var(--accent-lamp)] text-[var(--accent-lamp)]"
-                            aria-label="Bookmarked"
-                          />
-                        ) : null}
-                      </span>
-                      <span className="truncate px-3 py-2 text-[12.5px] text-[var(--ink-secondary)]">
-                        {doc.author || 'Unknown'}
-                      </span>
-                      <span className="px-3 py-2 font-mono text-[11px] uppercase text-[var(--ink-muted)]">
-                        {doc.sourceType}
-                      </span>
-                      <span className="tnum px-3 py-2 text-right font-mono text-[11.5px] text-[var(--ink-secondary)]">
-                        {doc.chapterCount}
-                      </span>
-                      <span className="tnum px-3 py-2 text-right font-mono text-[11.5px] text-[var(--ink-secondary)]">
-                        {formatWordCount(doc.wordCount)}
-                      </span>
-                      <span className="tnum truncate px-3 py-2 font-mono text-[11.5px] text-[var(--ink-secondary)]">
-                        {formatShortProgress(doc)}
-                      </span>
-                      <span className="tnum px-3 py-2 text-right font-mono text-[11.5px] text-[var(--ink-muted)]">
-                        {formatRelativeDate(doc.lastReadAt)}
-                      </span>
-                    </Link>
-                  );
-                })}
+                {filteredDocs.map((doc) => (
+                  <BookListRow
+                    key={doc.id}
+                    doc={doc}
+                    lastReadLabel={formatRelativeDate(doc.lastReadAt)}
+                    onToggleBookmark={(d) => void handleToggleBookmark(d)}
+                    onEdit={(d) => setEditingDoc(d)}
+                    onExport={(d) => void handleExport(d)}
+                    onDelete={(d) => void handleDelete(d)}
+                    onCheckUpdates={(d) => void handleCheckUpdates(d)}
+                  />
+                ))}
               </GlideHighlightList>
             </div>
           </div>
         )}
 
-        {/* Full-viewport drag-drop overlay */}
-        {dragOverlay ? (
-          <div className="pointer-events-none fixed inset-4 z-[var(--z-modal)] flex flex-col items-center justify-center rounded-[12px] border-2 border-dashed border-[var(--accent-lamp)] bg-[rgba(0,0,0,0.80)] backdrop-blur-sm">
-            <Upload
-              size={28}
-              strokeWidth={1.75}
-              className="mb-3 text-[var(--accent-lamp)]"
-              aria-hidden="true"
-            />
-            <p className="font-serif text-[20px] font-medium text-[var(--ink-primary)]">
-              Drop file to add to library
-            </p>
-            <p className="mt-1 text-[13px] text-[var(--ink-secondary)]">
-              Supports .epub, .docx, .html, .md, and .txt
-            </p>
+        {/* Full-viewport drag-drop overlay (portaled to document.body per NB1) */}
+        <ModalPortal open={dragOverlay} pauseScroll={false}>
+          <div className="pointer-events-none fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--bg-modal-scrim)] p-4">
+            <div className="flex h-full w-full flex-col items-center justify-center rounded-[12px] border-2 border-dashed border-[var(--accent-lamp)]">
+              <Upload
+                size={28}
+                strokeWidth={1.75}
+                className="mb-3 text-[var(--accent-lamp)]"
+                aria-hidden="true"
+              />
+              <p className="font-serif text-[20px] font-medium text-[var(--ink-primary)]">
+                Drop file to add to library
+              </p>
+              <p className="mt-1 text-[13px] text-[var(--ink-secondary)]">
+                Supports .epub, .docx, .html, .md, and .txt
+              </p>
+            </div>
           </div>
-        ) : null}
+        </ModalPortal>
 
         {importerOpen ? (
           <ImporterModal

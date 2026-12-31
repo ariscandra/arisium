@@ -132,6 +132,46 @@ function CalendarStatusGlyph({
   );
 }
 
+const PRIORITY_META: Readonly<
+  Record<
+    Task['priority'],
+    {
+      label: string;
+      railClass: string;
+      washClass: string;
+      pillClass: string;
+      dotClass: string;
+    }
+  >
+> = {
+  high: {
+    label: 'High',
+    railClass: 'border-l-[3px] border-l-[var(--state-danger)]',
+    washClass:
+      'bg-[linear-gradient(90deg,rgba(238,123,123,0.09)_0%,transparent_34%),var(--bg-desk)]',
+    pillClass:
+      'border-[rgba(238,123,123,0.42)] bg-[var(--state-danger-bg)] text-[var(--state-danger)]',
+    dotClass: 'bg-[var(--state-danger)]',
+  },
+  medium: {
+    label: 'Medium',
+    railClass: 'border-l-[3px] border-l-[var(--accent-lamp)]',
+    washClass:
+      'bg-[linear-gradient(90deg,rgba(242,184,102,0.06)_0%,transparent_30%),var(--bg-desk)]',
+    pillClass:
+      'border-[rgba(242,184,102,0.34)] bg-[var(--accent-lamp-soft)] text-[var(--accent-lamp)]',
+    dotClass: 'bg-[var(--accent-lamp)]',
+  },
+  low: {
+    label: 'Low',
+    railClass: 'border-l-[3px] border-l-[rgba(142,149,168,0.46)]',
+    washClass: 'bg-[var(--bg-desk)]',
+    pillClass:
+      'border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--ink-muted)]',
+    dotClass: 'bg-[#8E95A8]',
+  },
+};
+
 function TaskCardBody({
   task,
   isFocused,
@@ -148,7 +188,7 @@ function TaskCardBody({
   onOpenGoogleCalendar: () => void;
 }) {
   const isDone = task.columnId === 'done';
-  const isHigh = task.priority === 'high';
+  const priorityMeta = PRIORITY_META[task.priority] ?? PRIORITY_META.medium;
   const dueBadge =
     task.dueAt !== null ? formatDueBadge(task.dueAt, task.isAllDay) : null;
 
@@ -167,8 +207,10 @@ function TaskCardBody({
 
   return (
     <div
-      className={`kanban-card-surface relative rounded-[7px] border bg-[var(--bg-desk)] px-[14px] pt-[15px] pb-[12px] ${
-        isHigh ? 'border-l-[3px] border-l-[var(--state-danger)]' : ''
+      className={`kanban-card-surface relative rounded-[7px] border px-[14px] pt-[15px] pb-[12px] ${
+        isDone
+          ? 'border-l-[3px] border-l-[rgba(116,201,146,0.38)] bg-[var(--bg-desk)]'
+          : `${priorityMeta.railClass} ${priorityMeta.washClass}`
       } ${
         isOverlay
           ? ''
@@ -197,35 +239,49 @@ function TaskCardBody({
           {displayTitle}
         </p>
 
-        {(task.tags.length > 0 || dueBadge !== null) && (
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              {task.tags.slice(0, 3).map((tag) => (
-                <span
-                  key={tag}
-                  className="max-w-[120px] truncate rounded-[4px] bg-[var(--accent-collar)] px-1.5 py-0.5 text-[11px] leading-[1.2] font-medium text-[var(--ink-primary)]"
-                >
-                  #{tag}
-                </span>
-              ))}
-            </div>
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-[4px] border px-1.5 py-0.5 font-mono text-[10.5px] leading-[1.2] font-medium ${
+                isDone
+                  ? 'border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--ink-muted)] opacity-75'
+                  : priorityMeta.pillClass
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`h-[5px] w-[5px] shrink-0 rounded-full ${
+                  isDone ? 'bg-[var(--ink-muted)]' : priorityMeta.dotClass
+                }`}
+              />
+              <span>{priorityMeta.label}</span>
+            </span>
 
-            {dueBadge ? (
-              <div className="ml-auto flex shrink-0 items-center gap-1">
-                <span
-                  className={`tnum font-mono text-[11.5px] leading-[1.25] ${dueColorClass}`}
-                >
-                  {dueBadge.label}
-                </span>
-                <CalendarStatusGlyph
-                  task={task}
-                  onPushCalendar={onPushCalendar}
-                  onOpenGoogleCalendar={onOpenGoogleCalendar}
-                />
-              </div>
-            ) : null}
+            {task.tags.slice(0, 3).map((tag) => (
+              <span
+                key={tag}
+                className="max-w-[120px] truncate rounded-[4px] bg-[var(--accent-collar)] px-1.5 py-0.5 text-[11px] leading-[1.2] font-medium text-[var(--ink-primary)]"
+              >
+                #{tag}
+              </span>
+            ))}
           </div>
-        )}
+
+          {dueBadge ? (
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              <span
+                className={`tnum font-mono text-[11.5px] leading-[1.25] ${dueColorClass}`}
+              >
+                {dueBadge.label}
+              </span>
+              <CalendarStatusGlyph
+                task={task}
+                onPushCalendar={onPushCalendar}
+                onOpenGoogleCalendar={onOpenGoogleCalendar}
+              />
+            </div>
+          ) : null}
+        </div>
       </div>
     </div>
   );

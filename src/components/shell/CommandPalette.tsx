@@ -233,7 +233,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
       onOpenChange={handleOpenChange}
       label="Command palette"
       loop
-      overlayClassName="fixed inset-0 z-[var(--z-modal)] bg-[rgba(0,0,0,0.72)] backdrop-blur-[2px]"
+      overlayClassName="fixed inset-0 z-[var(--z-modal)] bg-[var(--bg-modal-scrim)]"
       contentClassName="fixed top-[18vh] left-1/2 z-[var(--z-modal)] w-[min(560px,calc(100vw-32px))] -translate-x-1/2 overflow-hidden rounded-[12px] border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] text-[var(--ink-primary)] shadow-[0_20px_48px_rgba(0,0,0,0.78)] backdrop-blur-xl outline-none"
     >
       <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-3.5">

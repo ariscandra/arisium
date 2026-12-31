@@ -1254,4 +1254,165 @@ function assertC1ToC15Copy(text: string, label: string) {
   assertC1ToC15Copy(bAmbient!.text, 'ambient_chatter afternoon');
 }
 
+// 14. Pass 20 R3-2 — Zero-float invariants across POUNCE, HELD, FALL & 60s timeout
+{
+  const triggerMidPounce = (nowBox: { t: number }) => {
+    const engine = new MochiPetEngine({
+      initialX: 400,
+      config: { viewportWidth: 1280, spriteCssWidth: 64 },
+      now: () => nowBox.t,
+    });
+    engine.onCursorMove(680, true, 950, 16, nowBox.t);
+    assert.equal(engine.getSnapshot().anim, 'CROUCH');
+    for (let i = 0; i < 60; i++) {
+      nowBox.t += 33;
+      engine.tick(33, nowBox.t, 14);
+      const snap = engine.getSnapshot();
+      if (snap.anim === 'POUNCE' && snap.liftY > 10) {
+        break;
+      }
+    }
+    assert.equal(engine.getSnapshot().anim, 'POUNCE', 'Engine must reach mid-arc POUNCE');
+    assert.ok(engine.liftY > 10, `POUNCE must be airborne (liftY=${engine.liftY})`);
+    return engine;
+  };
+
+  // 14a. Direct setAnim('TROT') unconditionally clears liftY from HELD, FALL, and POUNCE
+  {
+    const nowBox = { t: 1_750_000_000_000 };
+    const heldEng = new MochiPetEngine({ now: () => nowBox.t });
+    heldEng.startHold(500, 64, nowBox.t);
+    assert.equal(heldEng.liftY, 64);
+    heldEng.setAnim('TROT');
+    assert.equal(heldEng.anim, 'TROT');
+    assert.equal(heldEng.liftY, 0, 'setAnim(TROT) from HELD resets liftY=0');
+
+    const fallEng = new MochiPetEngine({ now: () => nowBox.t });
+    fallEng.startHold(500, 80, nowBox.t);
+    fallEng.releaseHold(nowBox.t);
+    nowBox.t += 33;
+    fallEng.tick(33, nowBox.t, 14);
+    assert.equal(fallEng.anim, 'FALL');
+    assert.ok(fallEng.liftY > 0);
+    fallEng.setAnim('TROT');
+    assert.equal(fallEng.anim, 'TROT');
+    assert.equal(fallEng.liftY, 0, 'setAnim(TROT) from FALL resets liftY=0');
+
+    const pounceEng = triggerMidPounce(nowBox);
+    pounceEng.setAnim('TROT');
+    assert.equal(pounceEng.anim, 'TROT');
+    assert.equal(pounceEng.liftY, 0, 'setAnim(TROT) from POUNCE resets liftY=0');
+  }
+
+  // 14b. Mid-air POUNCE resists external interruptions and lands at liftY === 0
+  {
+    const nowBox = { t: 1_750_000_000_000 };
+    const eng = triggerMidPounce(nowBox);
+    eng.onRouteChanged(nowBox.t);
+    eng.setStreaming(true, nowBox.t);
+    eng.nap(nowBox.t);
+    eng.setChatState(true, nowBox.t);
+    eng.setChatRect(
+      { open: true, left: 876, top: 200, width: 384, height: 460, viewportWidth: 1280 },
+      nowBox.t,
+    );
+    eng.triggerReaction('jump_joy', undefined, 1600, nowBox.t);
+    eng.triggerBellyRub(nowBox.t);
+    eng.dropTreat(480, nowBox.t);
+    assert.equal(eng.anim, 'POUNCE', 'Airborne POUNCE must not be interrupted mid-arc');
+
+    for (let i = 0; i < 40; i++) {
+      nowBox.t += 33;
+      eng.tick(33, nowBox.t, 14);
+    }
+    assert.equal(eng.liftY, 0, 'POUNCE must land grounded at liftY === 0');
+    assert.notEqual(eng.anim, 'POUNCE');
+  }
+
+  // 14c. Mid-air HELD resists external interruptions and grounds cleanly on release
+  {
+    let now = 1_750_000_000_000;
+    const eng = new MochiPetEngine({ now: () => now });
+    eng.startHold(500, 72, now);
+    eng.onRouteChanged(now);
+    eng.setStreaming(true, now);
+    eng.nap(now);
+    eng.setChatState(true, now);
+    eng.setChatRect(
+      { open: true, left: 876, top: 200, width: 384, height: 460, viewportWidth: 1280 },
+      now,
+    );
+    eng.triggerReaction('purr', undefined, 1600, now);
+    eng.triggerBellyRub(now);
+    eng.dropTreat(420, now);
+    assert.equal(eng.anim, 'HELD', 'HELD must not be interrupted by external events');
+    assert.equal(eng.liftY, 72);
+
+    eng.releaseHold(now);
+    assert.equal(eng.anim, 'FALL');
+    for (let i = 0; i < 50; i++) {
+      now += 33;
+      eng.tick(33, now, 14);
+    }
+    assert.equal(eng.liftY, 0, 'Released HELD must land grounded at liftY === 0');
+    assert.notEqual(eng.anim, 'HELD');
+    assert.notEqual(eng.anim, 'FALL');
+  }
+
+  // 14d. Mid-air FALL resists external interruptions and lands at liftY === 0
+  {
+    let now = 1_750_000_000_000;
+    const eng = new MochiPetEngine({ now: () => now });
+    eng.startHold(500, 96, now);
+    eng.releaseHold(now);
+    now += 33;
+    eng.tick(33, now, 14);
+    assert.equal(eng.anim, 'FALL');
+    assert.ok(eng.liftY > 0);
+
+    eng.onRouteChanged(now);
+    eng.setStreaming(true, now);
+    eng.nap(now);
+    eng.setChatState(true, now);
+    eng.triggerReaction('jump_joy', undefined, 1600, now);
+    eng.triggerBellyRub(now);
+    eng.dropTreat(420, now);
+    assert.equal(eng.anim, 'FALL', 'FALL must not be interrupted mid-air');
+
+    for (let i = 0; i < 50; i++) {
+      now += 33;
+      eng.tick(33, now, 14);
+    }
+    assert.equal(eng.liftY, 0, 'FALL must land grounded at liftY === 0');
+    assert.notEqual(eng.anim, 'FALL');
+  }
+
+  // 14e. HELD 60s safety timeout automatically releases into FALL -> grounded liftY === 0
+  {
+    let now = 1_750_000_000_000;
+    const eng = new MochiPetEngine({ now: () => now });
+    eng.startHold(500, 84, now);
+    assert.equal(eng.anim, 'HELD');
+    assert.equal(eng.liftY, 84);
+
+    for (let i = 0; i < 120; i++) {
+      now += 500;
+      eng.tick(500, now, 14);
+    }
+    assert.equal(
+      eng.anim,
+      'FALL',
+      'HELD exceeding 60s safety timeout must auto-release into FALL',
+    );
+
+    for (let i = 0; i < 60; i++) {
+      now += 33;
+      eng.tick(33, now, 14);
+    }
+    assert.equal(eng.liftY, 0, 'Auto-released HELD must finish grounded at liftY === 0');
+    assert.notEqual(eng.anim, 'HELD');
+    assert.notEqual(eng.anim, 'FALL');
+  }
+}
+
 console.log('ALL MOCHI PET ENGINE SELF-CHECKS PASSED');

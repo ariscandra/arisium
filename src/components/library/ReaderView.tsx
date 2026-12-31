@@ -11,6 +11,7 @@ import {
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useLiveQuery } from 'dexie-react-hooks';
+import { useLenis } from 'lenis/react';
 import { ArrowUp, ChevronLeft, ChevronRight } from 'lucide-react';
 import {
   ChapterDrawer,
@@ -30,7 +31,20 @@ import {
 } from '@/lib/import/sanitize';
 import { useHotkey } from '@/lib/hooks/use-hotkey';
 import { useToast } from '@/lib/hooks/use-toast';
+import {
+  canAcceptScrollWrite,
+  canFlushScrollSnapshot,
+  readLocalPositionMirror,
+  resolveTargetScrollOffset,
+  writeLocalPositionMirror,
+  type ReaderScrollSnapshot,
+} from '@/lib/library/reading-position';
+import { isReaderRoute } from '@/lib/library/route-predicates';
 import { workspaceBus } from '@/lib/mochi/events';
+import {
+  cleanAiMarkdownOutput,
+  decodeTextEntities,
+} from '@/lib/text/clean-markdown';
 import {
   DEFAULT_READER_PREFS,
   createDefaultMochiState,
@@ -47,6 +61,17 @@ export interface ReaderViewProps {
 
 const SCROLL_THROTTLE_MS = 250;
 
+const SCROLL_INTERACTION_KEYS = new Set([
+  'ArrowDown',
+  'ArrowUp',
+  'PageDown',
+  'PageUp',
+  ' ',
+  'Spacebar',
+  'Home',
+  'End',
+]);
+
 function computeDocProgress(
   chapterIndex: number,
   chapterCount: number,
@@ -61,11 +86,18 @@ export function ReaderView({ documentId }: ReaderViewProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { toast, undoToast } = useToast();
+  const lenis = useLenis();
 
   const sheetRef = useRef<HTMLElement>(null);
   const tidyAbortRef = useRef<AbortController | null>(null);
   const restoredKeyRef = useRef<string | null>(null);
   const autoTidyTriggeredRef = useRef(false);
+  const hasRestoredCurrentChapterRef = useRef(false);
+  const isSwitchingChapterRef = useRef(false);
+  const userInteractedRef = useRef(false);
+  const lastValidScrollRef = useRef<ReaderScrollSnapshot | null>(null);
+  const lastRestoredYRef = useRef<number | null>(null);
+  const isEditingRef = useRef(false);
 
   // Load 1 LibraryItem metadata row
   const doc = useLiveQuery(
@@ -142,9 +174,12 @@ export function ReaderView({ documentId }: ReaderViewProps) {
     );
   }, [doc, chapterQueryParam, documentId, router, searchParams]);
 
-  // Load ONLY the active DocumentChapter row via compound index [documentId+chapterIndex]
+  // Load ONLY the active DocumentChapter row via compound index [documentId+chapterIndex],
+  // gated on `doc` so Chapter 0 is never fetched or restored before `doc.currentChapterIndex` resolves.
+  const docId = doc?.id;
   const activeChapter = useLiveQuery(
-    async (): Promise<DocumentChapter | null> => {
+    async (): Promise<DocumentChapter | null | undefined> => {
+      if (!docId) return undefined;
       const row = await db.documentChapters
         .where('[documentId+chapterIndex]')
         .equals([documentId, activeIndex])
@@ -152,7 +187,7 @@ export function ReaderView({ documentId }: ReaderViewProps) {
       if (!row || row.deletedAt !== null) return null;
       return row;
     },
-    [documentId, activeIndex],
+    [documentId, docId, activeIndex],
     undefined as DocumentChapter | null | undefined,
   );
 
@@ -185,7 +220,7 @@ export function ReaderView({ documentId }: ReaderViewProps) {
     activeIndex,
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     latestRef.current = {
       doc,
       chapter: activeChapter,
@@ -194,110 +229,363 @@ export function ReaderView({ documentId }: ReaderViewProps) {
     };
   }, [doc, activeChapter, chapterMeta.length, activeIndex]);
 
-  const flushScrollPosition = useCallback(async () => {
-    const { doc: currentDoc, chapter: currentCh, chapterCount } = latestRef.current;
-    if (!currentDoc || !currentCh || typeof window === 'undefined') return;
-
-    const maxScroll = Math.max(
-      0,
-      document.documentElement.scrollHeight - window.innerHeight,
-    );
-    const offsetPx = Math.max(0, Math.round(window.scrollY));
-    const chapterRatio = maxScroll > 0 ? Math.min(1, offsetPx / maxScroll) : 1;
-    const docProgress = computeDocProgress(
-      currentCh.chapterIndex,
-      chapterCount,
-      chapterRatio,
-    );
-
-    setLiveProgress(chapterRatio);
-
-    await mutateLocal('documentChapters', currentCh.id, (prev, now) => {
-      if (!prev) return currentCh;
-      return {
-        ...prev,
-        scrollOffsetPx: offsetPx,
-        updatedAt: now,
-      };
-    });
-
-    await mutateLocal('documents', currentDoc.id, (prev, now) => {
-      if (!prev) return currentDoc;
-      return {
-        ...prev,
-        currentChapterIndex: currentCh.chapterIndex,
-        scrollProgress: docProgress,
-        lastReadAt: now,
-        updatedAt: now,
-      };
-    });
-  }, []);
-
-  // Synchronous scroll restoration on mount / chapter change
-  useLayoutEffect(() => {
-    if (!activeChapter || isEditing) return;
-    const key = `${activeChapter.id}`;
-    if (restoredKeyRef.current === key) return;
-    restoredKeyRef.current = key;
-
-    const targetY = Math.max(0, activeChapter.scrollOffsetPx || 0);
-    window.scrollTo({ top: targetY, behavior: 'instant' as ScrollBehavior });
-
-    const maxScroll = Math.max(
-      0,
-      document.documentElement.scrollHeight - window.innerHeight,
-    );
-    setLiveProgress(maxScroll > 0 ? Math.min(1, targetY / maxScroll) : 0);
-  }, [activeChapter, isEditing]);
-
-  // 250ms throttled scroll listener + visibilitychange + unmount flush
   useEffect(() => {
+    isEditingRef.current = isEditing;
+  }, [isEditing]);
+
+  const jumpScroll = useCallback(
+    (targetY: number) => {
+      const clamped = Math.max(0, Math.round(targetY));
+      if (lenis) {
+        lenis.resize();
+        lenis.scrollTo(clamped, { immediate: true, force: true });
+      }
+      window.scrollTo({ top: clamped, behavior: 'instant' as ScrollBehavior });
+      if (lenis) {
+        lenis.reset();
+      }
+    },
+    [lenis],
+  );
+
+  const jumpScrollRef = useRef(jumpScroll);
+  useLayoutEffect(() => {
+    jumpScrollRef.current = jumpScroll;
+  }, [jumpScroll]);
+
+  const flushScrollSnapshot = useCallback(
+    async (
+      snapshot: ReaderScrollSnapshot | null,
+      fallbackChapter?: DocumentChapter | null,
+    ) => {
+      const { doc: currentDoc, chapter: currentCh, chapterCount } = latestRef.current;
+      if (!currentDoc || !snapshot) return;
+
+      const { chapterId, chapterIndex, offsetPx, maxScroll } = snapshot;
+      const chapterRatio = maxScroll > 0 ? Math.min(1, offsetPx / maxScroll) : 0;
+      const docProgress = computeDocProgress(
+        chapterIndex,
+        chapterCount,
+        chapterRatio,
+      );
+
+      writeLocalPositionMirror(chapterId, {
+        offsetPx,
+        ratio: chapterRatio,
+        maxScroll,
+        updatedAt: Date.now(),
+      });
+
+      const resolvedFallback =
+        fallbackChapter ??
+        (currentCh && currentCh.id === chapterId ? currentCh : null) ??
+        (await db.documentChapters.get(chapterId)) ??
+        null;
+
+      if (!resolvedFallback) return;
+
+      const savedChapter = await mutateLocal(
+        'documentChapters',
+        chapterId,
+        (prev, now) => ({
+          ...(prev ?? resolvedFallback),
+          scrollOffsetPx: offsetPx,
+          updatedAt: now,
+        }),
+      );
+
+      writeLocalPositionMirror(chapterId, {
+        offsetPx,
+        ratio: chapterRatio,
+        maxScroll,
+        updatedAt: savedChapter.updatedAt,
+      });
+
+      await mutateLocal('documents', currentDoc.id, (prev, now) => {
+        if (!prev) return currentDoc;
+        return {
+          ...prev,
+          currentChapterIndex: chapterIndex,
+          scrollProgress: docProgress,
+          lastReadAt: now,
+          updatedAt: now,
+        };
+      });
+    },
+    [],
+  );
+
+  const activeChapterId = activeChapter?.id ?? null;
+  const activeChapterIndex = activeChapter?.chapterIndex ?? null;
+
+  // Synchronous scroll restoration on mount / chapter change with interruptible rAF + font-ready verify
+  useLayoutEffect(() => {
+    if (
+      !docId ||
+      !activeChapterId ||
+      activeChapterIndex !== activeIndex ||
+      isEditing
+    ) {
+      return;
+    }
+
+    const chapter = latestRef.current.chapter;
+    if (!chapter || chapter.id !== activeChapterId) return;
+
+    const key = activeChapterId;
+    if (restoredKeyRef.current === key) return;
+
+    restoredKeyRef.current = key;
+    hasRestoredCurrentChapterRef.current = false;
+    userInteractedRef.current = false;
+
+    let cancelled = false;
+    let rafId: number | null = null;
+
+    const applyRestore = () => {
+      if (cancelled || userInteractedRef.current) return;
+      if (!sheetRef.current || !sheetRef.current.isConnected) return;
+      const currentMaxScroll = Math.max(
+        0,
+        document.documentElement.scrollHeight - window.innerHeight,
+      );
+      const mirror = readLocalPositionMirror(chapter.id);
+      const targetY = resolveTargetScrollOffset({
+        dbOffsetPx: chapter.scrollOffsetPx || 0,
+        dbUpdatedAt: chapter.updatedAt || 0,
+        mirror,
+        currentMaxScroll,
+      });
+
+      jumpScrollRef.current(targetY);
+      lastRestoredYRef.current = targetY;
+
+      const ratio =
+        currentMaxScroll > 0
+          ? Math.max(0, Math.min(1, targetY / currentMaxScroll))
+          : 0;
+      lastValidScrollRef.current = {
+        chapterId: chapter.id,
+        chapterIndex: chapter.chapterIndex,
+        offsetPx: targetY,
+        maxScroll: currentMaxScroll,
+      };
+      setLiveProgress(ratio);
+    };
+
+    const markUserInteracted = () => {
+      userInteractedRef.current = true;
+      hasRestoredCurrentChapterRef.current = true;
+      isSwitchingChapterRef.current = false;
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      removeInteractionListeners();
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (SCROLL_INTERACTION_KEYS.has(event.key)) {
+        markUserInteracted();
+      }
+    };
+
+    const removeInteractionListeners = () => {
+      window.removeEventListener('wheel', markUserInteracted);
+      window.removeEventListener('touchstart', markUserInteracted);
+      window.removeEventListener('pointerdown', markUserInteracted);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+
+    window.addEventListener('wheel', markUserInteracted, { passive: true, once: true });
+    window.addEventListener('touchstart', markUserInteracted, { passive: true, once: true });
+    window.addEventListener('pointerdown', markUserInteracted, { passive: true, once: true });
+    window.addEventListener('keydown', onKeyDown, { passive: true });
+
+    applyRestore();
+
+    rafId = window.requestAnimationFrame(() => {
+      rafId = null;
+      if (cancelled) return;
+      if (!userInteractedRef.current) {
+        applyRestore();
+      }
+      hasRestoredCurrentChapterRef.current = true;
+      isSwitchingChapterRef.current = false;
+    });
+
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (cancelled || userInteractedRef.current) return;
+        const wasUnlocked = hasRestoredCurrentChapterRef.current;
+        hasRestoredCurrentChapterRef.current = false;
+        applyRestore();
+        hasRestoredCurrentChapterRef.current = wasUnlocked || true;
+        isSwitchingChapterRef.current = false;
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+      removeInteractionListeners();
+      // Reset restored key if torn down before unlock (e.g., React 19 StrictMode remount)
+      if (!hasRestoredCurrentChapterRef.current && restoredKeyRef.current === key) {
+        restoredKeyRef.current = null;
+      }
+    };
+  }, [docId, activeChapterId, activeChapterIndex, activeIndex, isEditing]);
+
+  // 250ms throttled scroll listener + sync localStorage mirror + pagehide / visibilitychange / unmount flush.
+  // Uses useLayoutEffect so scroll listener teardown runs synchronously BEFORE route DOM commit shrinks scrollHeight.
+  useLayoutEffect(() => {
     let lastSave = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
-    const updateProgressHairline = () => {
+    const persistVerifiedSnapshot = (useMirrorOnlyFirst = true) => {
+      const currentCh = latestRef.current.chapter;
+      const snapshot = lastValidScrollRef.current;
+      if (
+        !canFlushScrollSnapshot(
+          snapshot,
+          {
+            hasRestoredCurrentChapter: hasRestoredCurrentChapterRef.current,
+            isSwitchingChapter: isSwitchingChapterRef.current,
+          },
+          currentCh?.id,
+        )
+      ) {
+        return;
+      }
+
+      if (useMirrorOnlyFirst) {
+        const ratio =
+          snapshot.maxScroll > 0
+            ? Math.max(0, Math.min(1, snapshot.offsetPx / snapshot.maxScroll))
+            : 0;
+        writeLocalPositionMirror(snapshot.chapterId, {
+          offsetPx: snapshot.offsetPx,
+          ratio,
+          maxScroll: snapshot.maxScroll,
+          updatedAt: Date.now(),
+        });
+      }
+
+      void flushScrollSnapshot(snapshot, currentCh ?? null);
+    };
+
+    const scheduleSave = () => {
+      if (!sheetRef.current || !sheetRef.current.isConnected) return;
+      if (
+        typeof window !== 'undefined' &&
+        !isReaderRoute(window.location.pathname)
+      ) {
+        return;
+      }
+
+      const currentCh = latestRef.current.chapter;
+      if (
+        !canAcceptScrollWrite(
+          {
+            hasRestoredCurrentChapter: hasRestoredCurrentChapterRef.current,
+            isSwitchingChapter: isSwitchingChapterRef.current,
+            isEditing: isEditingRef.current,
+            activeChapterId: currentCh?.id ?? null,
+            activeChapterIndex: latestRef.current.activeIndex,
+          },
+          currentCh?.id ?? null,
+        ) ||
+        !currentCh
+      ) {
+        return;
+      }
+
       const maxScroll = Math.max(
         0,
         document.documentElement.scrollHeight - window.innerHeight,
       );
-      setLiveProgress(
-        maxScroll > 0 ? Math.max(0, Math.min(1, window.scrollY / maxScroll)) : 1,
-      );
-    };
+      const offsetPx = Math.max(0, Math.round(window.scrollY));
+      const prevSnap = lastValidScrollRef.current;
 
-    const scheduleSave = () => {
-      updateProgressHairline();
+      // Ignore transient route-shrink clamp events where document height collapses mid-navigation
+      if (
+        prevSnap &&
+        prevSnap.chapterId === currentCh.id &&
+        prevSnap.maxScroll > 0 &&
+        maxScroll > 0 &&
+        maxScroll < prevSnap.maxScroll * 0.4 &&
+        offsetPx >= maxScroll - 2
+      ) {
+        return;
+      }
+
+      const ratio =
+        maxScroll > 0 ? Math.max(0, Math.min(1, offsetPx / maxScroll)) : 0;
+
+      if (
+        lastRestoredYRef.current !== null &&
+        Math.abs(offsetPx - lastRestoredYRef.current) > 2
+      ) {
+        userInteractedRef.current = true;
+      }
+
+      setLiveProgress(ratio);
+
+      const snapshot: ReaderScrollSnapshot = {
+        chapterId: currentCh.id,
+        chapterIndex: currentCh.chapterIndex,
+        offsetPx,
+        maxScroll,
+      };
+      lastValidScrollRef.current = snapshot;
+
+      writeLocalPositionMirror(currentCh.id, {
+        offsetPx,
+        ratio,
+        maxScroll,
+        updatedAt: Date.now(),
+      });
+
       const now = Date.now();
       if (now - lastSave >= SCROLL_THROTTLE_MS) {
         lastSave = now;
-        void flushScrollPosition();
+        void flushScrollSnapshot(snapshot, currentCh);
         return;
       }
       if (!timer) {
         timer = setTimeout(() => {
           timer = null;
           lastSave = Date.now();
-          void flushScrollPosition();
+          persistVerifiedSnapshot(false);
         }, SCROLL_THROTTLE_MS - (now - lastSave));
       }
     };
 
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        void flushScrollPosition();
+        persistVerifiedSnapshot(true);
       }
+    };
+
+    const onPageHide = () => {
+      persistVerifiedSnapshot(true);
     };
 
     window.addEventListener('scroll', scheduleSave, { passive: true });
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
 
     return () => {
       if (timer) clearTimeout(timer);
       window.removeEventListener('scroll', scheduleSave);
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      void flushScrollPosition();
+      window.removeEventListener('pagehide', onPageHide);
+      // Unmount flush reads strictly from lastValidScrollRef — never post-navigation window.scrollY
+      persistVerifiedSnapshot(true);
     };
-  }, [flushScrollPosition]);
+  }, [flushScrollSnapshot]);
 
   // Persist ReaderPrefs to mochiState singleton (initializing if absent)
   const updateReaderPrefs = useCallback(
@@ -333,15 +621,32 @@ export function ReaderView({ documentId }: ReaderViewProps) {
             };
           });
         }
+        isEditingRef.current = false;
         setIsEditing(false);
       }
-      await flushScrollPosition();
+
+      const outgoingSnapshot = lastValidScrollRef.current;
+      if (
+        canFlushScrollSnapshot(
+          outgoingSnapshot,
+          {
+            hasRestoredCurrentChapter: hasRestoredCurrentChapterRef.current,
+            isSwitchingChapter: isSwitchingChapterRef.current,
+          },
+          activeChapter?.id,
+        )
+      ) {
+        await flushScrollSnapshot(outgoingSnapshot, activeChapter ?? null);
+      }
+
+      isSwitchingChapterRef.current = true;
+      hasRestoredCurrentChapterRef.current = false;
       restoredKeyRef.current = null;
+      lastValidScrollRef.current = null;
       setTidyOpen(false);
       tidyAbortRef.current?.abort();
       setTidyStreaming(false);
       setActiveIndex(bounded);
-      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     },
     [
       activeIndex,
@@ -350,7 +655,7 @@ export function ReaderView({ documentId }: ReaderViewProps) {
       doc?.chapterCount,
       editContent,
       editTitle,
-      flushScrollPosition,
+      flushScrollSnapshot,
       isEditing,
     ],
   );
@@ -358,11 +663,24 @@ export function ReaderView({ documentId }: ReaderViewProps) {
   const handleToggleEdit = useCallback(async () => {
     if (!activeChapter || !doc) return;
     if (!isEditing) {
-      await flushScrollPosition();
+      const currentSnapshot = lastValidScrollRef.current;
+      if (
+        canFlushScrollSnapshot(
+          currentSnapshot,
+          {
+            hasRestoredCurrentChapter: hasRestoredCurrentChapterRef.current,
+            isSwitchingChapter: isSwitchingChapterRef.current,
+          },
+          activeChapter.id,
+        )
+      ) {
+        await flushScrollSnapshot(currentSnapshot, activeChapter);
+      }
       setEditTitle(activeChapter.title);
       setEditContent(activeChapter.contentMarkdown);
       setTidyOpen(false);
       setZenMode(false);
+      isEditingRef.current = true;
       setIsEditing(true);
       return;
     }
@@ -393,10 +711,12 @@ export function ReaderView({ documentId }: ReaderViewProps) {
       });
     }
 
+    hasRestoredCurrentChapterRef.current = false;
     restoredKeyRef.current = null;
+    isEditingRef.current = false;
     setIsEditing(false);
     toast({ message: 'Chapter saved.', tone: 'success', durationMs: 2500 });
-  }, [activeChapter, doc, editContent, editTitle, flushScrollPosition, isEditing, toast]);
+  }, [activeChapter, doc, editContent, editTitle, flushScrollSnapshot, isEditing, toast]);
 
   const handleStartTidy = useCallback(async () => {
     if (!activeChapter || isEditing) return;
@@ -440,6 +760,10 @@ export function ReaderView({ documentId }: ReaderViewProps) {
         if (done) break;
         acc += decoder.decode(value, { stream: true });
         setTidyText(acc);
+      }
+      acc += decoder.decode();
+      if (acc) {
+        setTidyText(cleanAiMarkdownOutput(acc));
       }
     } catch (err) {
       if ((err as Error)?.name !== 'AbortError') {
@@ -486,10 +810,11 @@ export function ReaderView({ documentId }: ReaderViewProps) {
         (payload.targetId === activeChapter.id || payload.targetId === documentId)
       ) {
         tidyAbortRef.current?.abort();
+        isEditingRef.current = false;
         setIsEditing(false);
         setTidyError(null);
         setTidyStreaming(false);
-        setTidyText(payload.proposedMarkdown);
+        setTidyText(cleanAiMarkdownOutput(payload.proposedMarkdown));
         setTidyOpen(true);
       }
     });
@@ -501,7 +826,7 @@ export function ReaderView({ documentId }: ReaderViewProps) {
 
   const handleAcceptTidy = useCallback(async () => {
     if (!activeChapter || !doc) return;
-    const cleaned = tidyText.trim();
+    const cleaned = cleanAiMarkdownOutput(tidyText).trim();
     if (!cleaned) return;
     const previousMarkdown = activeChapter.contentMarkdown;
     const previousWords = activeChapter.wordCount;
@@ -762,14 +1087,19 @@ export function ReaderView({ documentId }: ReaderViewProps) {
   }, []);
 
   const handleBackToTop = useCallback(() => {
+    userInteractedRef.current = true;
     const prefersReduced =
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (lenis) {
+      lenis.scrollTo(0, { immediate: prefersReduced });
+      return;
+    }
     window.scrollTo({
       top: 0,
       behavior: prefersReduced ? ('instant' as ScrollBehavior) : 'smooth',
     });
-  }, []);
+  }, [lenis]);
 
   useEffect(() => {
     return () => {
@@ -779,7 +1109,10 @@ export function ReaderView({ documentId }: ReaderViewProps) {
 
   const renderedHtml = useMemo(() => {
     if (!activeChapter) return '';
-    return renderMarkdownToSafeHtml(activeChapter.contentMarkdown);
+    const displayMarkdown = decodeTextEntities(activeChapter.contentMarkdown, {
+      mode: 'markdown',
+    });
+    return renderMarkdownToSafeHtml(displayMarkdown);
   }, [activeChapter]);
 
   if (doc === undefined) {
@@ -859,6 +1192,7 @@ export function ReaderView({ documentId }: ReaderViewProps) {
           onStop={() => {
             tidyAbortRef.current?.abort();
             setTidyStreaming(false);
+            setTidyText((prev) => cleanAiMarkdownOutput(prev));
           }}
           onAccept={() => void handleAcceptTidy()}
           onKeepOriginal={() => {
@@ -877,6 +1211,12 @@ export function ReaderView({ documentId }: ReaderViewProps) {
           onChangeTitle={setEditTitle}
           onChangeContent={setEditContent}
           measure={prefs.measure}
+        />
+      ) : activeChapter === undefined ? (
+        <div
+          aria-hidden="true"
+          style={{ maxWidth: `${prefs.measure + 96}px` }}
+          className="mx-auto min-h-[70dvh] w-full"
         />
       ) : (
         <article

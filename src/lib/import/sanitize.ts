@@ -8,6 +8,7 @@ import {
   getCoverColors,
   type CoverAccent,
 } from '@/lib/library/cover-utils';
+import { decodeTextEntities } from '@/lib/text/clean-markdown';
 import type { DocumentChapter, LibraryItem } from '@/lib/types';
 
 export { COVER_ACCENTS, COVER_ACCENT_HEX, getCoverColors, type CoverAccent };
@@ -70,8 +71,10 @@ export function repairMojibake(text: string): string {
 }
 
 export function normalizeText(text: string): string {
-  const withoutBom = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
-  const normalized = withoutBom.replace(/\r\n?/g, '\n');
+  const normalized = text
+    .replace(/[\u200B\u200C\u200D\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\r\n?/g, '\n');
   return repairMojibake(normalized);
 }
 
@@ -135,9 +138,14 @@ export function htmlToMarkdown(
   try {
     const td = createTurndown();
     const md = td.turndown(safeHtml);
-    return normalizeText(md).replace(/\n{3,}/g, '\n\n').trim();
+    return decodeTextEntities(normalizeText(md), { mode: 'markdown' })
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
   } catch {
-    return normalizeText(stripTagsPlainFallback(safeHtml));
+    return decodeTextEntities(
+      normalizeText(stripTagsPlainFallback(safeHtml)),
+      { mode: 'markdown' },
+    );
   }
 }
 

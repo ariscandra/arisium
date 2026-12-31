@@ -11,7 +11,7 @@ import {
   suggestTitleFromUrl,
   visualTypeForCategory,
 } from '@/components/desk/pin-utils';
-import { usePauseLenis } from '@/components/shell/WorkspaceOverlayContext';
+import { ModalPortal } from '@/components/ui/ModalPortal';
 import { isSafeHttpUrl } from '@/lib/sync/schemas';
 import type { PinCategory, PinnedSite } from '@/lib/types';
 
@@ -50,17 +50,17 @@ export function PinFormPopover({
   onClose,
   onSubmit,
 }: PinFormPopoverProps) {
-  if (!open) return null;
-
   return (
-    <PinFormDialog
-      key={`${editingPin?.id ?? `new-${initialCategory}`}-${focusHexOnOpen ? 'hex' : 'url'}`}
-      editingPin={editingPin}
-      initialCategory={initialCategory}
-      focusHexOnOpen={focusHexOnOpen}
-      onClose={onClose}
-      onSubmit={onSubmit}
-    />
+    <ModalPortal open={open}>
+      <PinFormDialog
+        key={`${editingPin?.id ?? `new-${initialCategory}`}-${focusHexOnOpen ? 'hex' : 'url'}`}
+        editingPin={editingPin}
+        initialCategory={initialCategory}
+        focusHexOnOpen={focusHexOnOpen}
+        onClose={onClose}
+        onSubmit={onSubmit}
+      />
+    </ModalPortal>
   );
 }
 
@@ -74,7 +74,6 @@ function PinFormDialog({
   initialCategory: PinCategory;
   focusHexOnOpen: boolean;
 }) {
-  usePauseLenis(true);
   const urlInputRef = useRef<HTMLInputElement>(null);
   const hexInputRef = useRef<HTMLInputElement>(null);
 
@@ -220,7 +219,7 @@ function PinFormDialog({
 
   return (
     <div
-      className="fixed inset-0 z-[var(--z-modal)] flex items-start justify-center bg-[rgba(0,0,0,0.72)] pt-[10vh] backdrop-blur-[2px]"
+      className="fixed inset-0 z-[var(--z-modal)] flex items-start justify-center bg-[var(--bg-modal-scrim)] pt-[10vh]"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           onClose();

@@ -679,6 +679,82 @@ class AmbientAudioEngineImpl {
 
     return { ctx: this.ctx, volume: this.volume };
   }
+
+  /**
+   * Plays a quiet, warm 2-note nocturnal bell chime for study timer completion.
+   * Safe when AudioContext is suspended/unavailable; never throws.
+   */
+  public playStudyTimerChime(): void {
+    if (typeof window === 'undefined') return;
+    this.ensurePrefsLoaded();
+    const vol = clampVolume(this.volume);
+    if (vol <= 0) return;
+
+    try {
+      const ctx = this.ctx ?? this.ensureAudioContextFromGesture();
+      if (!ctx) return;
+
+      this.sfxBusyUntilMs = Math.max(this.sfxBusyUntilMs, Date.now() + 1500);
+      this.clearSuspendTimer();
+
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+
+      const peak = Math.min(0.12, 0.05 + 0.07 * vol);
+      const t0 = ctx.currentTime + 0.02;
+
+      const scheduleBellNote = (
+        startTime: number,
+        freq: number,
+        durationSec: number,
+        gainScale: number,
+      ) => {
+        const fundamental = ctx.createOscillator();
+        const overtone = ctx.createOscillator();
+        const fundGain = ctx.createGain();
+        const overGain = ctx.createGain();
+
+        fundamental.type = 'sine';
+        fundamental.frequency.setValueAtTime(freq, startTime);
+
+        overtone.type = 'triangle';
+        overtone.frequency.setValueAtTime(freq * 2, startTime);
+
+        const notePeak = peak * gainScale;
+        fundGain.gain.setValueAtTime(0.0001, startTime);
+        fundGain.gain.linearRampToValueAtTime(notePeak, startTime + 0.022);
+        fundGain.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec);
+
+        overGain.gain.setValueAtTime(0.0001, startTime);
+        overGain.gain.linearRampToValueAtTime(notePeak * 0.16, startTime + 0.018);
+        overGain.gain.exponentialRampToValueAtTime(
+          0.0001,
+          startTime + durationSec * 0.55,
+        );
+
+        fundamental.connect(fundGain);
+        overtone.connect(overGain);
+        fundGain.connect(ctx.destination);
+        overGain.connect(ctx.destination);
+
+        fundamental.start(startTime);
+        overtone.start(startTime);
+        fundamental.stop(startTime + durationSec + 0.04);
+        overtone.stop(startTime + durationSec * 0.55 + 0.04);
+      };
+
+      // Warm fifth interval (D5 -> A5) with gentle exponential decay
+      scheduleBellNote(t0, 587.33, 0.85, 0.92);
+      scheduleBellNote(t0 + 0.24, 880.0, 1.1, 1.0);
+
+      if (!this.rainPlaying && !this.humPlaying) {
+        this.scheduleSuspendIfIdle(1600);
+      }
+    } catch {
+      // Never throw when audio playback is blocked or unavailable
+    }
+  }
 }
 
 const ambientAudioEngine = new AmbientAudioEngineImpl();
@@ -727,4 +803,8 @@ export function requestSfxAudioContext(
   durationMs = 360,
 ): { ctx: AudioContext; volume: number } | null {
   return ambientAudioEngine.requestSfxContext(durationMs);
+}
+
+export function playStudyTimerChime(): void {
+  ambientAudioEngine.playStudyTimerChime();
 }

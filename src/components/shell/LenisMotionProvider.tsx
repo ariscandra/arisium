@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useWorkspaceOverlays } from '@/components/shell/WorkspaceOverlayContext';
+import { isReaderRoute } from '@/lib/library/route-predicates';
 
 const FINE_POINTER_QUERY = '(hover: hover) and (pointer: fine)';
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
@@ -63,6 +64,7 @@ export function LenisMotionProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const { isScrollPaused } = useWorkspaceOverlays();
   const lenisRef = useRef<LenisRef>(null);
+  const isScrollPausedRef = useRef(isScrollPaused);
 
   // Drive Lenis from Motion's single unified RAF loop (zero competing RAF loops)
   useEffect(() => {
@@ -78,6 +80,7 @@ export function LenisMotionProvider({ children }: { children: ReactNode }) {
 
   // Pause Lenis while any modal, CommandPalette, ShortcutSheet, or ContextMenu is open
   useEffect(() => {
+    isScrollPausedRef.current = isScrollPaused;
     if (!enabled) return;
     const lenis = lenisRef.current?.lenis;
     if (!lenis) return;
@@ -92,7 +95,19 @@ export function LenisMotionProvider({ children }: { children: ReactNode }) {
   // Cancel residual wheel inertia on programmatic route navigation
   useEffect(() => {
     if (!enabled) return;
-    lenisRef.current?.lenis?.reset();
+    const lenis = lenisRef.current?.lenis;
+    if (!lenis) return;
+
+    if (isReaderRoute(pathname)) {
+      // Stop residual wheel inertia without resetting targetScroll to 0
+      lenis.stop();
+      if (!isScrollPausedRef.current) {
+        lenis.start();
+      }
+      return;
+    }
+
+    lenis.reset();
   }, [enabled, pathname]);
 
   if (!enabled) {

@@ -6,6 +6,7 @@ import {
   COVER_ACCENTS,
   pickRandomCoverAccent,
 } from '@/lib/library/cover-utils';
+import { cleanPlainText, decodeTextEntities } from '@/lib/text/clean-markdown';
 
 export interface ServerImportedChapter {
   title: string;
@@ -115,8 +116,11 @@ function repairMojibake(text: string): string {
 }
 
 function normalizeText(text: string): string {
-  const withoutBom = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
-  return repairMojibake(withoutBom.replace(/\r\n?/g, '\n'));
+  const normalized = text
+    .replace(/[\u200B\u200C\u200D\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\r\n?/g, '\n');
+  return repairMojibake(normalized);
 }
 
 export function countWords(text: string): number {
@@ -219,7 +223,7 @@ export function parseAo3NavigateLinks(
     if (seen.has(chapterId)) return;
     seen.add(chapterId);
 
-    const rawTitle = $(el).text().replace(/\s+/g, ' ').trim();
+    const rawTitle = cleanPlainText($(el).text().replace(/\s+/g, ' '));
     links.push({
       chapterId,
       title: rawTitle || `Chapter ${links.length + 1}`,
@@ -230,11 +234,11 @@ export function parseAo3NavigateLinks(
 }
 
 function cleanTitle(raw: string | null | undefined, fallback: string): string {
-  const cleaned = (raw ?? '')
+  const cleaned = cleanPlainText(raw ?? '')
     .replace(/\s+/g, ' ')
     .replace(/:\s*$/, '')
     .trim();
-  return cleaned || fallback;
+  return cleaned || cleanPlainText(fallback) || fallback;
 }
 
 function isSafeUrl(raw: string, allowMailto: boolean): boolean {
@@ -410,10 +414,15 @@ function serverHtmlToMarkdown(dirtyHtml: string): string {
   try {
     const td = createTurndown();
     const md = td.turndown(safeHtml);
-    return normalizeText(md).replace(/\n{3,}/g, '\n\n').trim();
+    return decodeTextEntities(normalizeText(md), { mode: 'markdown' })
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
   } catch {
     const $ = cheerio.load(safeHtml, null, false);
-    return normalizeText($.text()).replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+    return decodeTextEntities(normalizeText($.text()), { mode: 'markdown' })
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
   }
 }
 
@@ -479,29 +488,29 @@ function extractAo3Metadata(
 
   const authorSet = new Set<string>();
   $('.preface.group h3.byline a[rel="author"], h3.byline a, .byline a').each((_i, el) => {
-    const text = $(el).text().trim();
+    const text = cleanPlainText($(el).text());
     if (text) authorSet.add(text);
   });
   const author =
     authorSet.size > 0
       ? Array.from(authorSet).join(', ')
-      : $('.byline').first().text().replace(/^by\s+/i, '').trim() || null;
+      : cleanPlainText($('.byline').first().text().replace(/^by\s+/i, '')) || null;
 
   const summaryRaw = $(
     '.preface.group .summary blockquote.userstuff, .summary blockquote, .summary .userstuff',
   )
     .first()
     .text();
-  const summary = summaryRaw.replace(/\s+/g, ' ').trim() || null;
+  const summary = cleanPlainText(summaryRaw.replace(/\s+/g, ' ')) || null;
 
   const tagSet = new Set<string>();
   $('dd.freeform.tags a.tag, dd.freeform a').each((_i, el) => {
-    const text = $(el).text().trim();
+    const text = cleanPlainText($(el).text());
     if (text) tagSet.add(text);
   });
   if (tagSet.size === 0) {
     $('dd.character.tags a.tag, dd.character a').each((_i, el) => {
-      const text = $(el).text().trim();
+      const text = cleanPlainText($(el).text());
       if (text) tagSet.add(text);
     });
   }
@@ -683,14 +692,18 @@ export function parseServerHtml(
   const title = cleanTitle(ogTitle || h1Title || docTitle, fallbackTitle);
 
   const author =
-    $('meta[name="author"]').attr('content')?.trim() ||
-    $('meta[property="article:author"]').attr('content')?.trim() ||
-    null;
+    cleanPlainText(
+      $('meta[name="author"]').attr('content') ||
+        $('meta[property="article:author"]').attr('content') ||
+        '',
+    ) || null;
 
   const summary =
-    $('meta[property="og:description"]').attr('content')?.trim() ||
-    $('meta[name="description"]').attr('content')?.trim() ||
-    null;
+    cleanPlainText(
+      $('meta[property="og:description"]').attr('content') ||
+        $('meta[name="description"]').attr('content') ||
+        '',
+    ) || null;
 
   const rootNode =
     $('article').first().get(0) ??
@@ -701,7 +714,11 @@ export function parseServerHtml(
 
   const cleanedHtml = rootNode ? cleanElementHtml($, rootNode, GENERIC_CHROME_SELECTOR) : '';
   const md = serverHtmlToMarkdown(cleanedHtml);
-  const finalMd = md || normalizeText($(rootNode ?? '').text()).trim();
+  const finalMd =
+    md ||
+    decodeTextEntities(normalizeText($(rootNode ?? '').text()), {
+      mode: 'markdown',
+    }).trim();
 
   return {
     isAo3: ao3,

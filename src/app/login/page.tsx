@@ -1,12 +1,9 @@
 'use client';
 
-import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { authClient } from '@/lib/auth-client';
-import { renderPalFrameToDataUrl } from '@/lib/mochi/pal-baker';
-import { PERSIAN_CLIPS, PERSIAN_PALETTE } from '@/lib/mochi/persian-pal-data';
 
 function formatAuthError(code: string | null): string | null {
   if (!code) return null;
@@ -23,18 +20,9 @@ function getUrlAuthError(): string | null {
   return formatAuthError(new URLSearchParams(window.location.search).get('error'));
 }
 
-function getMochiPortraitUrl(): string {
-  return renderPalFrameToDataUrl(
-    PERSIAN_CLIPS.IDLE_SIT.frames[0],
-    PERSIAN_PALETTE,
-    2,
-  );
-}
-
 export default function LoginPage() {
   const [pending, setPending] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const mochiUrl = useSyncExternalStore(emptySubscribe, getMochiPortraitUrl, () => null);
   const urlError = useSyncExternalStore(emptySubscribe, getUrlAuthError, () => null);
   const errorMessage = submitError ?? urlError;
 
@@ -81,27 +69,13 @@ export default function LoginPage() {
     <main className="relative z-[var(--z-content)] flex min-h-dvh items-center justify-center px-6 py-12">
       <section className="w-full max-w-[388px] rounded-[12px] border border-[var(--border-default)] bg-[var(--bg-glass-elevated)] p-8 shadow-[0_24px_64px_rgba(0,0,0,0.82)] backdrop-blur-xl">
         <div className="flex flex-col items-center text-center">
-          <div className="mb-4 h-[64px] w-[64px] shrink-0">
-            {mochiUrl ? (
-              <Image
-                src={mochiUrl}
-                alt="Mochi, the white Persian cat"
-                width={64}
-                height={64}
-                unoptimized
-                priority
-                className="pixel-art h-[64px] w-[64px] select-none"
-              />
-            ) : null}
-          </div>
-
-          <picture className="mb-1.5">
+          <picture className="mb-2.5">
             <source srcSet="/brand/logo-full.webp" type="image/webp" />
             <img
               src="/brand/logo-full.png"
               alt="arisium"
-              width={96}
-              height={39}
+              width={101}
+              height={28}
               className="pixel-art h-[28px] w-auto select-none"
               fetchPriority="high"
             />

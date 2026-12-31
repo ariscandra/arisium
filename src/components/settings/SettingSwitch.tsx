@@ -1,8 +1,11 @@
 'use client';
 
+import type { ReactNode } from 'react';
+
 interface SettingSwitchProps {
   id: string;
   label: string;
+  labelAdornment?: ReactNode;
   description?: string;
   checked: boolean;
   disabled?: boolean;
@@ -12,6 +15,7 @@ interface SettingSwitchProps {
 export function SettingSwitch({
   id,
   label,
+  labelAdornment,
   description,
   checked,
   disabled = false,
@@ -22,14 +26,21 @@ export function SettingSwitch({
   return (
     <div className="flex items-center justify-between gap-3 py-1.5">
       <div className="min-w-0 space-y-0.5">
-        <span
-          id={labelId}
-          className={`block text-[13px] font-medium ${
-            disabled ? 'text-[var(--ink-muted)]' : 'text-[var(--ink-primary)]'
-          }`}
-        >
-          {label}
-        </span>
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            id={labelId}
+            className={`truncate text-[13px] font-medium ${
+              disabled ? 'text-[var(--ink-muted)]' : 'text-[var(--ink-primary)]'
+            }`}
+          >
+            {label}
+          </span>
+          {labelAdornment ? (
+            <span className="inline-flex shrink-0 items-center">
+              {labelAdornment}
+            </span>
+          ) : null}
+        </div>
         {description ? (
           <p className="text-[12px] leading-[1.35] text-[var(--ink-muted)]">
             {description}

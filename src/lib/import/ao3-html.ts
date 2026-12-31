@@ -4,6 +4,7 @@ import {
   normalizeText,
   type SanitizerInstance,
 } from '@/lib/import/sanitize';
+import { cleanPlainText, decodeTextEntities } from '@/lib/text/clean-markdown';
 
 export interface ParsedHtmlChapter {
   title: string;
@@ -73,11 +74,11 @@ function cleanNodeHtml(el: Element, selectors: string[]): string {
 }
 
 function cleanTitle(raw: string | null | undefined, fallback: string): string {
-  const cleaned = (raw ?? '')
+  const cleaned = cleanPlainText(raw ?? '')
     .replace(/\s+/g, ' ')
     .replace(/:\s*$/, '')
     .trim();
-  return cleaned || fallback;
+  return cleaned || cleanPlainText(fallback) || fallback;
 }
 
 export function isAo3Markup(doc: Document): boolean {
@@ -117,28 +118,31 @@ function extractAo3Meta(doc: Document, fallbackTitle: string): {
   const authorLinks = Array.from(
     doc.querySelectorAll('.preface.group h3.byline a[rel="author"], h3.byline a, .byline a'),
   )
-    .map((el) => el.textContent?.trim() ?? '')
+    .map((el) => cleanPlainText(el.textContent ?? ''))
     .filter(Boolean);
   const author =
     authorLinks.length > 0
       ? Array.from(new Set(authorLinks)).join(', ')
-      : doc.querySelector('.byline')?.textContent?.replace(/^by\s+/i, '').trim() || null;
+      : cleanPlainText(
+          doc.querySelector('.byline')?.textContent?.replace(/^by\s+/i, '') ?? '',
+        ) || null;
 
   const summaryEl = doc.querySelector(
     '.preface.group .summary blockquote.userstuff, .summary blockquote, .summary .userstuff',
   );
-  const summary = summaryEl?.textContent?.replace(/\s+/g, ' ').trim() || null;
+  const summary =
+    cleanPlainText((summaryEl?.textContent ?? '').replace(/\s+/g, ' ')) || null;
 
   const freeform = Array.from(
     doc.querySelectorAll('dd.freeform.tags a.tag, dd.freeform a'),
   )
-    .map((a) => a.textContent?.trim() ?? '')
+    .map((a) => cleanPlainText(a.textContent ?? ''))
     .filter(Boolean);
   const characters =
     freeform.length > 0
       ? []
       : Array.from(doc.querySelectorAll('dd.character.tags a.tag, dd.character a'))
-          .map((a) => a.textContent?.trim() ?? '')
+          .map((a) => cleanPlainText(a.textContent ?? ''))
           .filter(Boolean);
 
   const tags = Array.from(new Set([...freeform, ...characters])).slice(0, 12);
@@ -300,16 +304,19 @@ export function parseHtmlDocument(
   // Non-AO3 HTML cleanup
   const titleEl = doc.querySelector('h1') ?? doc.querySelector('title');
   const title = cleanTitle(titleEl?.textContent, fallbackTitle);
-  const authorMeta = doc
-    .querySelector('meta[name="author"]')
-    ?.getAttribute('content')
-    ?.trim();
+  const authorMeta = cleanPlainText(
+    doc.querySelector('meta[name="author"]')?.getAttribute('content') ?? '',
+  );
 
   const rootEl =
     doc.querySelector('article') ?? doc.querySelector('main') ?? doc.body ?? doc.documentElement;
   const cleanedHtml = rootEl ? cleanNodeHtml(rootEl, GENERIC_CHROME_SELECTORS) : '';
   const md = htmlToMarkdown(cleanedHtml, options?.sanitizer);
-  const finalMd = md || normalizeText(rootEl?.textContent ?? '').trim();
+  const finalMd =
+    md ||
+    decodeTextEntities(normalizeText(rootEl?.textContent ?? ''), {
+      mode: 'markdown',
+    }).trim();
 
   return {
     title,

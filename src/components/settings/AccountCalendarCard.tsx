@@ -5,7 +5,7 @@ import { Calendar, CalendarSync, LogOut, Unlink } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, type CSSProperties } from 'react';
 import { setCalendarMetaStatus } from '@/components/board/board-utils';
-import { usePauseLenis } from '@/components/shell/WorkspaceOverlayContext';
+import { ModalPortal } from '@/components/ui/ModalPortal';
 import { AppTooltip, TooltipGroup } from '@/components/ui/Tooltip';
 import { authClient } from '@/lib/auth-client';
 import { db } from '@/lib/db/dexie';
@@ -25,7 +25,6 @@ export function AccountCalendarCard() {
   const [signingOut, setSigningOut] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const [confirmDisconnectOpen, setConfirmDisconnectOpen] = useState(false);
-  usePauseLenis(confirmDisconnectOpen);
 
   const calendarMeta = useLiveQuery(
     () => db._syncMeta.get('calendarStatus'),
@@ -192,12 +191,12 @@ export function AccountCalendarCard() {
         </div>
       </TooltipGroup>
 
-      {confirmDisconnectOpen ? (
+      <ModalPortal open={confirmDisconnectOpen}>
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="disconnect-calendar-title"
-          className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[rgba(0,0,0,0.72)] p-4"
+          className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--bg-modal-scrim)] p-4"
           onClick={(event) => {
             if (event.target === event.currentTarget) {
               setConfirmDisconnectOpen(false);
@@ -235,7 +234,7 @@ export function AccountCalendarCard() {
             </div>
           </div>
         </div>
-      ) : null}
+      </ModalPortal>
     </section>
   );
 }

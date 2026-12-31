@@ -33,8 +33,9 @@ import {
 } from '@/lib/library/cover-utils';
 import { useHotkey } from '@/lib/hooks/use-hotkey';
 import { useToast } from '@/lib/hooks/use-toast';
-import { usePauseLenis } from '@/components/shell/WorkspaceOverlayContext';
+import { ModalPortal } from '@/components/ui/ModalPortal';
 import { workspaceBus } from '@/lib/mochi/events';
+import { cleanAiMarkdownOutput } from '@/lib/text/clean-markdown';
 import type { LibraryItem } from '@/lib/types';
 
 export type ImporterTab = 'file' | 'paste' | 'url';
@@ -57,7 +58,6 @@ export function ImporterModal({
   onSaved,
 }: ImporterModalProps) {
   const { toast } = useToast();
-  usePauseLenis(true);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const tidyAbortRef = useRef<AbortController | null>(null);
 
@@ -299,6 +299,8 @@ export function ImporterModal({
         acc += decoder.decode(value, { stream: true });
         setTidiedPreview(acc);
       }
+      acc += decoder.decode();
+      setTidiedPreview(cleanAiMarkdownOutput(acc));
     } catch (err) {
       if ((err as Error)?.name !== 'AbortError') {
         setError('Tidy stream ended early. Original text is untouched.');
@@ -316,7 +318,7 @@ export function ImporterModal({
 
   const handleAcceptTidy = () => {
     if (!imported || !tidiedPreview) return;
-    const cleaned = tidiedPreview.trim();
+    const cleaned = cleanAiMarkdownOutput(tidiedPreview).trim();
     if (!cleaned) return;
     const nextChapters = imported.chapters.map((ch, idx) =>
       idx === 0
@@ -411,12 +413,13 @@ export function ImporterModal({
   }, [imported, tidiedPreview]);
 
   return (
-    <div
-      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[rgba(0,0,0,0.78)] p-4 backdrop-blur-[2px]"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
+    <ModalPortal open>
+      <div
+        className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--bg-modal-scrim)] p-4"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) onClose();
+        }}
+      >
       <div
         role="dialog"
         aria-modal="true"
@@ -876,6 +879,7 @@ export function ImporterModal({
           </div>
         </div>
       </div>
-    </div>
+      </div>
+    </ModalPortal>
   );
 }

@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type MutableRefObject,
 } from 'react';
 import { EditorState } from '@tiptap/pm/state';
@@ -34,10 +35,13 @@ import {
 import { FormattingToolbar } from '@/components/notes/FormattingToolbar';
 import {
   SlashCommandMenu,
+  buildNoteLinkItems,
   buildSlashCommands,
+  type LinkableNoteOption,
   type SlashCommandItem,
 } from '@/components/notes/SlashCommandMenu';
 import { validateSafeHttpUrl } from '@/components/notes/note-utils';
+import { serializeCleanTiptapMarkdown } from '@/lib/text/clean-markdown';
 
 export type EditorMode = 'write' | 'source' | 'read';
 
@@ -66,6 +70,9 @@ export interface TiptapMarkdownEditorProps {
   onCreateTask?: (selectedText: string) => void;
   onSlashTidy?: () => void;
   onSlashBrainstorm?: () => void;
+  linkableNotes?: LinkableNoteOption[];
+  currentNoteId?: string;
+  onNavigateInternalLink?: (href: string) => void;
   onBlur?: () => void;
   showToolbar?: boolean;
   editorRefCallback?: (flush: () => string) => void;
@@ -74,8 +81,9 @@ export interface TiptapMarkdownEditorProps {
   className?: string;
 }
 
-interface SlashState {
+interface FloatingMenuState {
   open: boolean;
+  kind: 'slash' | 'wiki';
   query: string;
   from: number;
   to: number;
@@ -84,8 +92,9 @@ interface SlashState {
   selectedIndex: number;
 }
 
-const INITIAL_SLASH_STATE: SlashState = {
+const INITIAL_MENU_STATE: FloatingMenuState = {
   open: false,
+  kind: 'slash',
   query: '',
   from: 0,
   to: 0,
@@ -94,6 +103,9 @@ const INITIAL_SLASH_STATE: SlashState = {
   selectedIndex: 0,
 };
 
+const INTERNAL_NOTE_HREF_RE = /^\/notes\/[a-zA-Z0-9_-]+$/;
+const WIKI_LINK_TRIGGER_RE = /\[\[([^\[\]\n]{0,40})$/;
+
 const PROSEMIRROR_CLASS = [
   'tiptap-note-body ProseMirror min-h-[340px] w-full outline-none',
   'text-[16px] leading-[1.62] text-[var(--ink-primary)]',
@@ -101,7 +113,7 @@ const PROSEMIRROR_CLASS = [
   '[&_h1]:mt-6 [&_h1]:mb-3 [&_h1]:font-serif [&_h1]:text-[28px] [&_h1]:leading-[1.22] [&_h1]:font-semibold [&_h1]:tracking-[-0.022em] [&_h1]:text-[var(--ink-primary)]',
   '[&_h2]:mt-[1.6em] [&_h2]:mb-2 [&_h2]:font-serif [&_h2]:text-[22px] [&_h2]:leading-[1.3] [&_h2]:font-semibold [&_h2]:tracking-[-0.015em] [&_h2]:text-[var(--ink-primary)]',
   '[&_h3]:mt-5 [&_h3]:mb-2 [&_h3]:font-serif [&_h3]:text-[18.4px] [&_h3]:leading-[1.35] [&_h3]:font-medium [&_h3]:tracking-[-0.01em] [&_h3]:text-[var(--ink-primary)]',
-  '[&_a]:text-[var(--accent-lamp)] [&_a]:underline [&_a]:decoration-[rgba(242,184,102,0.45)] [&_a]:underline-offset-2 [&_a:hover]:decoration-[var(--accent-lamp)]',
+  '[&_a]:text-[var(--accent-lamp)] [&_a]:underline [&_a]:decoration-[rgba(242,184,102,0.45)] [&_a]:underline-offset-2 [&_a:hover]:decoration-[var(--accent-lamp)] [&_a[href^="/notes/"]]:cursor-pointer',
   '[&_strong]:font-semibold [&_strong]:text-[var(--ink-primary)]',
   '[&_em]:italic',
   '[&_s]:text-[var(--ink-muted)] [&_s]:line-through',
@@ -134,6 +146,9 @@ export function TiptapMarkdownEditor({
   onCreateTask,
   onSlashTidy,
   onSlashBrainstorm,
+  linkableNotes,
+  currentNoteId,
+  onNavigateInternalLink,
   onBlur,
   showToolbar = true,
   editorRefCallback,
@@ -143,7 +158,7 @@ export function TiptapMarkdownEditor({
 }: TiptapMarkdownEditorProps) {
   const [bubbleLinkOpen, setBubbleLinkOpen] = useState(false);
   const [bubbleLinkUrl, setBubbleLinkUrl] = useState('');
-  const [slash, setSlash] = useState<SlashState>(INITIAL_SLASH_STATE);
+  const [menu, setMenu] = useState<FloatingMenuState>(INITIAL_MENU_STATE);
 
   const modeRef = useRef<EditorMode>(mode);
   const prevModeRef = useRef<EditorMode>(mode);
@@ -156,8 +171,9 @@ export function TiptapMarkdownEditor({
   const onSelectionChangeRef = useRef(onSelectionChange);
   const onSlashTidyRef = useRef(onSlashTidy);
   const onSlashBrainstormRef = useRef(onSlashBrainstorm);
-  const slashRef = useRef(slash);
-  const slashItemsRef = useRef<SlashCommandItem[]>([]);
+  const hasLinkableNotesRef = useRef(Boolean(linkableNotes));
+  const menuRef = useRef(menu);
+  const menuItemsRef = useRef<SlashCommandItem[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const prevFocusTriggerRef = useRef(focusTrigger);
 
@@ -166,7 +182,8 @@ export function TiptapMarkdownEditor({
     onSelectionChangeRef.current = onSelectionChange;
     onSlashTidyRef.current = onSlashTidy;
     onSlashBrainstormRef.current = onSlashBrainstorm;
-    slashRef.current = slash;
+    hasLinkableNotesRef.current = Boolean(linkableNotes);
+    menuRef.current = menu;
     modeRef.current = mode;
   });
 
@@ -175,23 +192,27 @@ export function TiptapMarkdownEditor({
       buildSlashCommands({
         includeTidy: Boolean(onSlashTidy),
         includeBrainstorm: Boolean(onSlashBrainstorm),
+        includeLinkNote: Boolean(linkableNotes),
       }),
-    [onSlashTidy, onSlashBrainstorm],
+    [onSlashTidy, onSlashBrainstorm, linkableNotes],
   );
 
-  const filteredSlashItems = useMemo(() => {
-    const q = slash.query.trim().toLowerCase();
+  const activeMenuItems = useMemo(() => {
+    if (menu.kind === 'wiki') {
+      return buildNoteLinkItems(linkableNotes ?? [], menu.query, currentNoteId);
+    }
+    const q = menu.query.trim().toLowerCase();
     if (!q) return allSlashItems;
     return allSlashItems.filter(
       (item) =>
         item.label.toLowerCase().includes(q) ||
         item.keywords.some((kw) => kw.includes(q)),
     );
-  }, [allSlashItems, slash.query]);
+  }, [allSlashItems, currentNoteId, linkableNotes, menu.kind, menu.query]);
 
   useEffect(() => {
-    slashItemsRef.current = filteredSlashItems;
-  }, [filteredSlashItems]);
+    menuItemsRef.current = activeMenuItems;
+  }, [activeMenuItems]);
 
   const extensions = useMemo(
     () => [
@@ -201,7 +222,11 @@ export function TiptapMarkdownEditor({
       Link.configure({
         openOnClick: false,
         autolink: true,
-        validate: (href) => /^https?:\/\//i.test(href),
+        isAllowedUri: (url, ctx) =>
+          INTERNAL_NOTE_HREF_RE.test(url) ||
+          (/^https?:\/\//i.test(url) && ctx.defaultValidate(url)),
+        validate: (href) =>
+          /^https?:\/\//i.test(href) || INTERNAL_NOTE_HREF_RE.test(href),
       }),
       TaskList,
       TaskItem.configure({
@@ -221,14 +246,56 @@ export function TiptapMarkdownEditor({
     [placeholder],
   );
 
-  const runSlashItem = useCallback(
+  const runMenuItem = useCallback(
     (
       item: SlashCommandItem,
+      menuKind: 'slash' | 'wiki',
       activeEditor: Editor | null,
       fromPos: number,
       toPos: number,
     ) => {
       if (!activeEditor) return;
+
+      if (menuKind === 'wiki') {
+        const safeLabel =
+          (item.label.trim() || 'Untitled note').replace(/[\[\]]/g, '') ||
+          'Untitled note';
+        activeEditor
+          .chain()
+          .focus()
+          .deleteRange({ from: fromPos, to: toPos })
+          .insertContent([
+            {
+              type: 'text',
+              text: safeLabel,
+              marks: [
+                {
+                  type: 'link',
+                  attrs: {
+                    href: `/notes/${item.id}`,
+                    target: null,
+                    rel: null,
+                  },
+                },
+              ],
+            },
+            { type: 'text', text: ' ' },
+          ])
+          .run();
+        setMenu(INITIAL_MENU_STATE);
+        return;
+      }
+
+      if (item.id === 'link-note') {
+        activeEditor
+          .chain()
+          .focus()
+          .deleteRange({ from: fromPos, to: toPos })
+          .insertContent('[[')
+          .run();
+        return;
+      }
+
       activeEditor
         .chain()
         .focus()
@@ -272,7 +339,7 @@ export function TiptapMarkdownEditor({
           break;
       }
 
-      setSlash(INITIAL_SLASH_STATE);
+      setMenu(INITIAL_MENU_STATE);
     },
     [],
   );
@@ -301,38 +368,47 @@ export function TiptapMarkdownEditor({
           return true;
         }
 
-        const currentSlash = slashRef.current;
-        const items = slashItemsRef.current;
-        if (currentSlash.open && items.length > 0) {
-          if (event.key === 'ArrowDown') {
-            event.preventDefault();
-            setSlash((prev) => ({
-              ...prev,
-              selectedIndex: (prev.selectedIndex + 1) % items.length,
-            }));
-            return true;
-          }
-          if (event.key === 'ArrowUp') {
-            event.preventDefault();
-            setSlash((prev) => ({
-              ...prev,
-              selectedIndex: (prev.selectedIndex - 1 + items.length) % items.length,
-            }));
-            return true;
-          }
-          if (event.key === 'Enter') {
-            event.preventDefault();
-            const picked = items[currentSlash.selectedIndex] ?? items[0];
-            if (picked) {
-              runSlashItem(picked, editor, currentSlash.from, currentSlash.to);
-            }
-            return true;
-          }
+        const currentMenu = menuRef.current;
+        const items = menuItemsRef.current;
+        if (currentMenu.open) {
           if (event.key === 'Escape') {
             event.preventDefault();
             event.stopPropagation();
-            setSlash(INITIAL_SLASH_STATE);
+            setMenu(INITIAL_MENU_STATE);
             return true;
+          }
+          if (items.length > 0) {
+            if (event.key === 'ArrowDown') {
+              event.preventDefault();
+              setMenu((prev) => ({
+                ...prev,
+                selectedIndex: (prev.selectedIndex + 1) % items.length,
+              }));
+              return true;
+            }
+            if (event.key === 'ArrowUp') {
+              event.preventDefault();
+              setMenu((prev) => ({
+                ...prev,
+                selectedIndex: (prev.selectedIndex - 1 + items.length) % items.length,
+              }));
+              return true;
+            }
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              const safeIdx = Math.min(currentMenu.selectedIndex, items.length - 1);
+              const picked = items[safeIdx] ?? items[0];
+              if (picked) {
+                runMenuItem(
+                  picked,
+                  currentMenu.kind,
+                  editor,
+                  currentMenu.from,
+                  currentMenu.to,
+                );
+              }
+              return true;
+            }
           }
         }
         return false;
@@ -340,50 +416,85 @@ export function TiptapMarkdownEditor({
     },
     onUpdate: ({ editor: activeEditor }) => {
       if (modeRef.current === 'source') return;
-      const md = activeEditor.getMarkdown();
+      const md = serializeCleanTiptapMarkdown(activeEditor.getMarkdown());
       lastEmittedRef.current = md;
       latestValueRef.current = md;
       onChangeRef.current(md);
 
       if (modeRef.current !== 'write') {
-        setSlash(INITIAL_SLASH_STATE);
+        setMenu(INITIAL_MENU_STATE);
         return;
       }
 
-      // Detect `/` trigger at start of a paragraph block.
       const { selection } = activeEditor.state;
       if (!selection.empty) {
-        setSlash(INITIAL_SLASH_STATE);
+        setMenu(INITIAL_MENU_STATE);
         return;
       }
       const { $from } = selection;
-      if ($from.parent.type.name !== 'paragraph') {
-        setSlash(INITIAL_SLASH_STATE);
+      if (!$from.parent.isTextblock || $from.parent.type.name === 'codeBlock') {
+        setMenu(INITIAL_MENU_STATE);
         return;
       }
       const textBefore = $from.parent.textBetween(0, $from.parentOffset, '\n', ' ');
-      const match = /^\/([a-zA-Z0-9 ]{0,24})$/.exec(textBefore);
-      if (!match) {
-        if (slashRef.current.open) {
-          setSlash(INITIAL_SLASH_STATE);
+
+      // 1. Detect `[[` wiki-link trigger anywhere in non-code text
+      if (hasLinkableNotesRef.current && !activeEditor.isActive('code')) {
+        const wikiMatch = WIKI_LINK_TRIGGER_RE.exec(textBefore);
+        if (wikiMatch) {
+          const from = $from.pos - wikiMatch[0].length;
+          const to = $from.pos;
+          const coords = activeEditor.view.coordsAtPos($from.pos);
+          const top = Math.min(window.innerHeight - 300, Math.max(88, coords.bottom + 6));
+          const left = Math.min(window.innerWidth - 264, Math.max(16, coords.left));
+          const nextQuery = wikiMatch[1] ?? '';
+          setMenu((prev) => ({
+            open: true,
+            kind: 'wiki',
+            query: nextQuery,
+            from,
+            to,
+            top,
+            left,
+            selectedIndex:
+              prev.open && prev.kind === 'wiki' && prev.query === nextQuery
+                ? prev.selectedIndex
+                : 0,
+          }));
+          return;
         }
-        return;
       }
 
-      const from = $from.start();
-      const to = $from.pos;
-      const coords = activeEditor.view.coordsAtPos($from.pos);
-      const top = Math.min(window.innerHeight - 300, Math.max(88, coords.bottom + 6));
-      const left = Math.min(window.innerWidth - 256, Math.max(16, coords.left));
-      setSlash((prev) => ({
-        open: true,
-        query: match[1] ?? '',
-        from,
-        to,
-        top,
-        left,
-        selectedIndex: prev.open && prev.query === (match[1] ?? '') ? prev.selectedIndex : 0,
-      }));
+      // 2. Detect `/` slash command trigger at start of a paragraph block
+      if ($from.parent.type.name === 'paragraph') {
+        const slashMatch = /^\/([a-zA-Z0-9 ]{0,24})$/.exec(textBefore);
+        if (slashMatch) {
+          const from = $from.start();
+          const to = $from.pos;
+          const coords = activeEditor.view.coordsAtPos($from.pos);
+          const top = Math.min(window.innerHeight - 300, Math.max(88, coords.bottom + 6));
+          const left = Math.min(window.innerWidth - 264, Math.max(16, coords.left));
+          const nextQuery = slashMatch[1] ?? '';
+          setMenu((prev) => ({
+            open: true,
+            kind: 'slash',
+            query: nextQuery,
+            from,
+            to,
+            top,
+            left,
+            selectedIndex:
+              prev.open && prev.kind === 'slash' && prev.query === nextQuery
+                ? prev.selectedIndex
+                : 0,
+          }));
+          return;
+        }
+      }
+
+      if (menuRef.current.open) {
+        setMenu(INITIAL_MENU_STATE);
+      }
     },
     onSelectionUpdate: ({ editor: activeEditor }) => {
       const { from, to, empty } = activeEditor.state.selection;
@@ -396,9 +507,9 @@ export function TiptapMarkdownEditor({
       onSelectionChangeRef.current?.(selected);
     },
     onBlur: () => {
-      // Allow mouse click on slash menu option before dismissing.
+      // Allow mouse click on floating menu option before dismissing.
       window.setTimeout(() => {
-        setSlash((prev) => (prev.open ? INITIAL_SLASH_STATE : prev));
+        setMenu((prev) => (prev.open ? INITIAL_MENU_STATE : prev));
       }, 120);
       onBlur?.();
     },
@@ -412,7 +523,7 @@ export function TiptapMarkdownEditor({
         return latestValueRef.current;
       }
       if (editor && !editor.isDestroyed) {
-        return editor.getMarkdown();
+        return serializeCleanTiptapMarkdown(editor.getMarkdown());
       }
       return lastEmittedRef.current;
     };
@@ -429,7 +540,7 @@ export function TiptapMarkdownEditor({
         const freshState = createFreshEditorState(editor.state);
         editor.view.updateState(freshState);
       }
-      setSlash(INITIAL_SLASH_STATE);
+      setMenu(INITIAL_MENU_STATE);
       setBubbleLinkOpen(false);
     };
 
@@ -454,7 +565,7 @@ export function TiptapMarkdownEditor({
 
     if (prevMode !== mode) {
       if (mode === 'source') {
-        const md = editor.getMarkdown();
+        const md = serializeCleanTiptapMarkdown(editor.getMarkdown());
         const prevValue = latestValueRef.current;
         lastEmittedRef.current = md;
         latestValueRef.current = md;
@@ -493,7 +604,10 @@ export function TiptapMarkdownEditor({
     }
 
     if (editor && !editor.isDestroyed && modeRef.current !== 'source') {
-      if (!revisionChanged && editor.getMarkdown() === value) {
+      if (
+        !revisionChanged &&
+        serializeCleanTiptapMarkdown(editor.getMarkdown()) === value
+      ) {
         lastEmittedRef.current = value;
         latestValueRef.current = value;
         return;
@@ -552,11 +666,34 @@ export function TiptapMarkdownEditor({
       setBubbleLinkOpen(false);
       return;
     }
-    const valid = validateSafeHttpUrl(trimmed);
+    const valid = INTERNAL_NOTE_HREF_RE.test(trimmed)
+      ? trimmed
+      : validateSafeHttpUrl(trimmed);
     if (!valid) return;
     editor.chain().focus().extendMarkRange('link').setLink({ href: valid }).run();
     setBubbleLinkOpen(false);
   };
+
+  const handleEditorContainerClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || event.defaultPrevented || !onNavigateInternalLink) {
+      return;
+    }
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const anchor = target.closest('a[href]');
+    if (!(anchor instanceof HTMLAnchorElement)) return;
+    const href = anchor.getAttribute('href') ?? '';
+    if (!INTERNAL_NOTE_HREF_RE.test(href)) return;
+    const selected = window.getSelection()?.toString();
+    if (selected && selected.length > 0) return;
+    event.preventDefault();
+    onNavigateInternalLink(href);
+  };
+
+  const clampedSelectedIndex =
+    activeMenuItems.length > 0
+      ? Math.min(menu.selectedIndex, activeMenuItems.length - 1)
+      : 0;
 
   return (
     <div className={`w-full ${className}`}>
@@ -590,6 +727,7 @@ export function TiptapMarkdownEditor({
       ) : (
         <div
           data-lenis-prevent
+          onClick={handleEditorContainerClick}
           className="mx-auto w-full px-6 pt-4 pb-8 sm:px-10"
           style={{ maxWidth: `${measurePx + 80}px` }}
         >
@@ -736,13 +874,18 @@ export function TiptapMarkdownEditor({
           <EditorContent editor={editor} />
 
           <SlashCommandMenu
-            open={mode === 'write' && slash.open}
-            top={slash.top}
-            left={slash.left}
-            items={filteredSlashItems}
-            selectedIndex={slash.selectedIndex}
-            onHover={(index) => setSlash((prev) => ({ ...prev, selectedIndex: index }))}
-            onSelect={(item) => runSlashItem(item, editor, slash.from, slash.to)}
+            open={mode === 'write' && menu.open}
+            top={menu.top}
+            left={menu.left}
+            items={activeMenuItems}
+            selectedIndex={clampedSelectedIndex}
+            ariaLabel={menu.kind === 'wiki' ? 'Link note' : 'Insert block'}
+            headerLabel={menu.kind === 'wiki' ? 'LINK NOTE' : undefined}
+            emptyLabel={menu.kind === 'wiki' ? 'No matching notes' : undefined}
+            onHover={(index) => setMenu((prev) => ({ ...prev, selectedIndex: index }))}
+            onSelect={(item) =>
+              runMenuItem(item, menu.kind, editor, menu.from, menu.to)
+            }
           />
         </div>
       )}

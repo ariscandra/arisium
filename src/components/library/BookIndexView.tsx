@@ -17,9 +17,12 @@ import {
   Bookmark,
   ChevronRight,
   Download,
+  FileText,
   Pencil,
   RefreshCw,
+  Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import { EditBookPopover } from '@/components/library/EditBookPopover';
 import { GlideHighlightList } from '@/components/ui/GlideHighlightList';
@@ -35,7 +38,8 @@ import {
 import { formatReadingTime, formatWordCount } from '@/lib/import/sanitize';
 import { resolveCoverStyle } from '@/lib/library/cover-utils';
 import { useToast } from '@/lib/hooks/use-toast';
-import type { LibraryItem } from '@/lib/types';
+import { cleanPlainText } from '@/lib/text/clean-markdown';
+import type { DocumentChapter, LibraryItem } from '@/lib/types';
 
 export interface BookIndexViewProps {
   documentId: string;
@@ -48,6 +52,87 @@ interface ChapterTocItem {
   wordCount: number;
   scrollOffsetPx: number;
   createdAt: number;
+}
+
+interface ChapterTextMatch {
+  id: string;
+  chapterIndex: number;
+  title: string;
+  matchCount: number;
+  prefix: string;
+  match: string;
+  suffix: string;
+  hasLeadingEllipsis: boolean;
+  hasTrailingEllipsis: boolean;
+}
+
+const CHAPTER_FILTER_MIN_COUNT = 6;
+const CHAPTER_NUM_QUERY_RE = /^(?:(?:ch(?:apter)?\.?\s*)|#)?0*(\d+)$/i;
+
+function markdownToPlainText(markdown: string): string {
+  if (!markdown) return '';
+  const stripped = markdown
+    .replace(/```[^\n]*\n?/g, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^>\s?/gm, '')
+    .replace(/[*~`]+/g, '')
+    .replace(/(^|[^\w])_+([^_\n]+?)_+(?=[^\w]|$)/g, '$1$2')
+    .replace(/[\r\n]+/g, ' ');
+  return cleanPlainText(stripped);
+}
+
+function buildChapterTextMatches(
+  rows: DocumentChapter[],
+  query: string,
+): ChapterTextMatch[] {
+  const lowerQuery = query.toLowerCase();
+  const sorted = rows
+    .filter((row) => row.deletedAt === null)
+    .sort((a, b) => a.chapterIndex - b.chapterIndex);
+  const matches: ChapterTextMatch[] = [];
+
+  for (const row of sorted) {
+    const plain = markdownToPlainText(row.contentMarkdown);
+    const lowerPlain = plain.toLowerCase();
+    const firstIdx = lowerPlain.indexOf(lowerQuery);
+    if (firstIdx === -1) continue;
+
+    let matchCount = 1;
+    let cursor = firstIdx + lowerQuery.length;
+    while (cursor < lowerPlain.length) {
+      const nextIdx = lowerPlain.indexOf(lowerQuery, cursor);
+      if (nextIdx === -1) break;
+      matchCount += 1;
+      cursor = nextIdx + lowerQuery.length;
+    }
+
+    let start = Math.max(0, firstIdx - 44);
+    let end = Math.min(plain.length, firstIdx + lowerQuery.length + 76);
+    if (start > 0) {
+      const nextSpace = plain.indexOf(' ', start);
+      if (nextSpace !== -1 && nextSpace < firstIdx) start = nextSpace + 1;
+    }
+    if (end < plain.length) {
+      const prevSpace = plain.lastIndexOf(' ', end);
+      if (prevSpace > firstIdx + lowerQuery.length) end = prevSpace;
+    }
+
+    matches.push({
+      id: row.id,
+      chapterIndex: row.chapterIndex,
+      title: row.title,
+      matchCount,
+      prefix: plain.slice(start, firstIdx),
+      match: plain.slice(firstIdx, firstIdx + lowerQuery.length),
+      suffix: plain.slice(firstIdx + lowerQuery.length, end),
+      hasLeadingEllipsis: start > 0,
+      hasTrailingEllipsis: end < plain.length,
+    });
+  }
+
+  return matches;
 }
 
 function getSourceBadge(doc: LibraryItem): string {
@@ -106,8 +191,17 @@ export function BookIndexView({ documentId }: BookIndexViewProps) {
   const { toast, undoToast } = useToast();
   const [editing, setEditing] = useState(false);
   const [summaryExpanded, setSummaryExpanded] = useState(false);
+  const [summaryOverflows, setSummaryOverflows] = useState(false);
   const [manualStatusNote, setManualStatusNote] = useState<string | null>(null);
+  const [chapterQuery, setChapterQuery] = useState('');
+  const [searchTextMode, setSearchTextMode] = useState(false);
+  const [textSearchState, setTextSearchState] = useState<{
+    key: string;
+    results: ChapterTextMatch[];
+  } | null>(null);
   const autoCheckedDocRef = useRef<string | null>(null);
+  const chapterFilterInputRef = useRef<HTMLInputElement>(null);
+  const summaryRef = useRef<HTMLParagraphElement>(null);
 
   const doc = useLiveQuery(
     () => db.documents.get(documentId),
@@ -204,6 +298,97 @@ export function BookIndexView({ documentId }: BookIndexViewProps) {
     [doc?.coverAccent],
   );
 
+  const showChapterControls = chapters.length >= CHAPTER_FILTER_MIN_COUNT;
+  const trimmedChapterQuery = chapterQuery.trim();
+  const activeTextSearchKey =
+    showChapterControls && searchTextMode && trimmedChapterQuery.length >= 2
+      ? `${documentId}\0${chapters.length}\0${trimmedChapterQuery.toLowerCase()}`
+      : null;
+
+  // On-demand chapter text search: only reads markdown bodies when explicitly enabled with 2+ chars
+  useEffect(() => {
+    if (!activeTextSearchKey) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const rows = await db.documentChapters
+            .where('documentId')
+            .equals(documentId)
+            .toArray();
+          if (cancelled) return;
+          const results = buildChapterTextMatches(rows, trimmedChapterQuery);
+          if (!cancelled) {
+            setTextSearchState({ key: activeTextSearchKey, results });
+          }
+        } catch {
+          if (!cancelled) {
+            setTextSearchState({ key: activeTextSearchKey, results: [] });
+          }
+        }
+      })();
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeTextSearchKey, documentId, trimmedChapterQuery]);
+
+  const filteredChapters = useMemo(() => {
+    if (!showChapterControls || searchTextMode || !trimmedChapterQuery) {
+      return chapters;
+    }
+    const lower = trimmedChapterQuery.toLowerCase();
+    const numMatch = lower.match(CHAPTER_NUM_QUERY_RE);
+    const targetChapterNum = numMatch ? Number.parseInt(numMatch[1], 10) : null;
+    return chapters.filter((ch) => {
+      if (targetChapterNum !== null && ch.chapterIndex + 1 === targetChapterNum) {
+        return true;
+      }
+      return ch.title.toLowerCase().includes(lower);
+    });
+  }, [chapters, searchTextMode, showChapterControls, trimmedChapterQuery]);
+
+  const isSearchingText =
+    activeTextSearchKey !== null && textSearchState?.key !== activeTextSearchKey;
+  const activeTextMatches =
+    activeTextSearchKey !== null && textSearchState?.key === activeTextSearchKey
+      ? textSearchState.results
+      : null;
+  const totalTextMatchCount = useMemo(
+    () =>
+      activeTextMatches
+        ? activeTextMatches.reduce((sum, item) => sum + item.matchCount, 0)
+        : 0,
+    [activeTextMatches],
+  );
+
+  const clearChapterFilter = useCallback(() => {
+    setChapterQuery('');
+    chapterFilterInputRef.current?.focus();
+  }, []);
+
+  const docSummary = doc?.summary ?? '';
+  useEffect(() => {
+    const el = summaryRef.current;
+    if (!el || !docSummary) return;
+
+    const measure = () => {
+      if (summaryExpanded) return;
+      setSummaryOverflows(el.scrollHeight > el.clientHeight + 1);
+    };
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(measure);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+
+    const rafId = window.requestAnimationFrame(measure);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [docSummary, summaryExpanded]);
+
   if (doc === undefined) {
     return null;
   }
@@ -230,8 +415,10 @@ export function BookIndexView({ documentId }: BookIndexViewProps) {
   const totalChapters = Math.max(1, chapters.length || doc.chapterCount || 1);
   const currentChapterNum = Math.min(totalChapters, doc.currentChapterIndex + 1);
   const pct = Math.round(Math.max(0, Math.min(1, doc.scrollProgress)) * 100);
+  const hasReadingProgress =
+    doc.scrollProgress > 0 || chapters.some((ch) => ch.scrollOffsetPx > 0);
   const ribbonActive =
-    doc.isBookmarked || (doc.scrollProgress > 0 && doc.scrollProgress < 1);
+    doc.isBookmarked || (hasReadingProgress && doc.scrollProgress < 1);
   const sourceHost = getShortHost(doc.sourceUrl);
   const sessionNewCount = syncState.sessionNewIds.size;
 
@@ -241,7 +428,9 @@ export function BookIndexView({ documentId }: BookIndexViewProps) {
       syncState.meta?.remoteChapterCount != null &&
       syncState.meta.remoteChapterCount >= syncState.meta.expectedChapters);
 
-  const summaryNeedsToggle = Boolean(doc.summary && doc.summary.length > 260);
+  const summaryNeedsToggle = Boolean(
+    doc.summary && (summaryExpanded || summaryOverflows),
+  );
 
   const syncLine = (() => {
     if (!isAo3) return null;
@@ -478,6 +667,7 @@ export function BookIndexView({ documentId }: BookIndexViewProps) {
             {doc.summary ? (
               <div className="space-y-1">
                 <p
+                  ref={summaryRef}
                   className={`text-[13.5px] leading-[1.58] text-[var(--ink-secondary)] ${
                     summaryExpanded ? '' : 'line-clamp-4'
                   }`}
@@ -527,12 +717,12 @@ export function BookIndexView({ documentId }: BookIndexViewProps) {
             <div className="flex items-center gap-2.5 pt-1">
               <Link
                 href={`/library/${doc.id}/read`}
-                className="inline-flex h-9 items-center rounded-md bg-[var(--accent-lamp)] px-4 text-[13.5px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
+                className="tnum inline-flex h-9 items-center rounded-md bg-[var(--accent-lamp)] px-4 text-[13.5px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
               >
-                {doc.scrollProgress > 0
+                {hasReadingProgress
                   ? totalChapters > 1
-                    ? `Continue Ch. ${currentChapterNum}`
-                    : 'Continue reading'
+                    ? `Continue chapter ${currentChapterNum} · ${pct}%`
+                    : `Continue reading · ${pct}%`
                   : 'Start reading'}
               </Link>
 
@@ -562,28 +752,220 @@ export function BookIndexView({ documentId }: BookIndexViewProps) {
 
       {/* Chapter Table of Contents */}
       <section className="space-y-2.5" aria-label="Chapters">
-        <div className="flex items-center gap-2">
-          <h2 className="font-pixel text-[10px] font-normal tracking-[0.06em] text-[var(--ink-muted)] uppercase">
-            CHAPTERS
-          </h2>
-          <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
-            {chapters.length || doc.chapterCount}
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h2 className="font-pixel text-[10px] font-normal tracking-[0.06em] text-[var(--ink-muted)] uppercase">
+              CHAPTERS
+            </h2>
+            <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
+              {chapters.length || doc.chapterCount}
+            </span>
+          </div>
+
+          {showChapterControls ? (
+            <span
+              aria-live="polite"
+              className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]"
+            >
+              {searchTextMode
+                ? trimmedChapterQuery.length < 2
+                  ? 'Type at least 2 characters to search chapter text.'
+                  : isSearchingText
+                    ? 'Searching...'
+                    : `${totalTextMatchCount} ${totalTextMatchCount === 1 ? 'match' : 'matches'} in ${activeTextMatches?.length ?? 0} ${(activeTextMatches?.length ?? 0) === 1 ? 'chapter' : 'chapters'}`
+                : trimmedChapterQuery
+                  ? `${filteredChapters.length} of ${chapters.length} chapters`
+                  : null}
+            </span>
+          ) : null}
         </div>
 
         <div className="overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-glass)] backdrop-blur-md">
+          {showChapterControls ? (
+            <div className="flex flex-wrap items-center gap-2.5 border-b border-[var(--border-subtle)] bg-[rgba(6,6,9,0.48)] px-4 py-3 sm:flex-nowrap">
+              <div className="relative flex h-9 min-w-0 flex-1 items-center rounded-[7px] border border-[var(--border-default)] bg-[var(--bg-inset)] transition-[border-color,box-shadow] duration-150 focus-within:border-[var(--border-warm)] focus-within:shadow-[0_0_0_2px_rgba(242,184,102,0.10)]">
+                <Search
+                  size={14}
+                  strokeWidth={1.75}
+                  className="pointer-events-none ml-3 shrink-0 text-[var(--ink-muted)]"
+                  aria-hidden="true"
+                />
+                <input
+                  ref={chapterFilterInputRef}
+                  type="text"
+                  value={chapterQuery}
+                  onChange={(event) => setChapterQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape' && chapterQuery) {
+                      event.preventDefault();
+                      setChapterQuery('');
+                    }
+                  }}
+                  placeholder={
+                    searchTextMode ? 'Search chapter text' : 'Filter chapters'
+                  }
+                  aria-label={
+                    searchTextMode ? 'Search chapter text' : 'Filter chapters'
+                  }
+                  className="h-full min-w-0 flex-1 appearance-none bg-transparent px-2.5 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+                />
+                {chapterQuery ? (
+                  <button
+                    type="button"
+                    aria-label="Clear filter"
+                    title="Clear filter"
+                    onClick={clearChapterFilter}
+                    className="mr-1.5 inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[rgba(255,255,255,0.08)] hover:text-[var(--ink-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--border-focus)] active:scale-[0.97]"
+                  >
+                    <X size={13} strokeWidth={2} aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+
+              <button
+                type="button"
+                aria-pressed={searchTextMode}
+                onClick={() => {
+                  setSearchTextMode((prev) => !prev);
+                  chapterFilterInputRef.current?.focus();
+                }}
+                className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-[7px] border px-3.5 text-[12.5px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] active:scale-[0.97] ${
+                  searchTextMode
+                    ? 'border-[var(--border-warm)] bg-[var(--accent-lamp-soft)] text-[var(--accent-lamp)]'
+                    : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                <FileText size={13.5} strokeWidth={1.75} aria-hidden="true" />
+                <span>Search text</span>
+              </button>
+            </div>
+          ) : null}
+
           {chapters.length === 0 ? (
             <div className="px-4 py-8 text-center text-[13px] text-[var(--ink-muted)]">
               No chapters stored locally yet.
             </div>
+          ) : activeTextSearchKey !== null ? (
+            isSearchingText ? (
+              <div className="px-4 py-8 text-center font-mono text-[12px] text-[var(--ink-muted)]">
+                Searching...
+              </div>
+            ) : !activeTextMatches || activeTextMatches.length === 0 ? (
+              <div className="flex flex-col items-center gap-2.5 px-4 py-8 text-center">
+                <p className="text-[13px] text-[var(--ink-muted)]">
+                  No chapter text matched &ldquo;{trimmedChapterQuery}&rdquo;.
+                </p>
+                <button
+                  type="button"
+                  onClick={clearChapterFilter}
+                  className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] active:scale-[0.97]"
+                >
+                  Clear filter
+                </button>
+              </div>
+            ) : (
+              <GlideHighlightList
+                key="chapter-text-results"
+                role="list"
+                aria-label="Chapter text matches"
+                glideRadius="6px"
+                className="p-1"
+              >
+                {activeTextMatches.map((item) => {
+                  const isCurrent = item.chapterIndex === doc.currentChapterIndex;
+                  const isNew = syncState.sessionNewIds.has(item.id);
+                  return (
+                    <Link
+                      key={item.id}
+                      href={`/library/${doc.id}/read?chapter=${item.chapterIndex + 1}`}
+                      role="listitem"
+                      data-glide-item
+                      className="group relative z-[1] grid min-h-[54px] grid-cols-[44px_1fr_auto_auto] items-center gap-3 rounded-[6px] border-b border-[var(--border-subtle)] px-4 py-2.5 last:border-b-0"
+                    >
+                      {isCurrent ? (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute top-2 bottom-2 left-0 w-[4px] rounded-r bg-[var(--accent-lamp)]"
+                        />
+                      ) : null}
+
+                      <span
+                        className={`tnum inline-flex items-center gap-1.5 font-mono text-[11.5px] ${
+                          isCurrent
+                            ? 'font-medium text-[var(--accent-lamp)]'
+                            : 'text-[var(--ink-muted)]'
+                        }`}
+                      >
+                        <span>
+                          {String(item.chapterIndex + 1).padStart(2, '0')}
+                        </span>
+                      </span>
+
+                      <span className="min-w-0 space-y-0.5">
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span
+                            title={item.title}
+                            className="truncate font-serif text-[14px] text-[var(--ink-primary)]"
+                          >
+                            {item.title}
+                          </span>
+                          {isNew ? (
+                            <span className="shrink-0 rounded-[4px] bg-[var(--accent-lamp-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--accent-lamp)] uppercase">
+                              New
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="block truncate text-[12px] text-[var(--ink-secondary)]">
+                          {item.hasLeadingEllipsis ? '...' : ''}
+                          {item.prefix}
+                          <mark className="rounded-[2px] bg-[var(--accent-lamp-soft)] px-0.5 text-[var(--accent-lamp)]">
+                            {item.match}
+                          </mark>
+                          {item.suffix}
+                          {item.hasTrailingEllipsis ? '...' : ''}
+                        </span>
+                      </span>
+
+                      <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
+                        {item.matchCount}{' '}
+                        {item.matchCount === 1 ? 'match' : 'matches'}
+                      </span>
+
+                      <span className="flex items-center justify-end">
+                        <ChevronRight
+                          size={14}
+                          strokeWidth={1.75}
+                          className="text-[var(--ink-muted)] opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+                          aria-hidden="true"
+                        />
+                      </span>
+                    </Link>
+                  );
+                })}
+              </GlideHighlightList>
+            )
+          ) : filteredChapters.length === 0 ? (
+            <div className="flex flex-col items-center gap-2.5 px-4 py-8 text-center">
+              <p className="text-[13px] text-[var(--ink-muted)]">
+                No chapters matched &ldquo;{trimmedChapterQuery}&rdquo;.
+              </p>
+              <button
+                type="button"
+                onClick={clearChapterFilter}
+                className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] active:scale-[0.97]"
+              >
+                Clear filter
+              </button>
+            </div>
           ) : (
             <GlideHighlightList
+              key="chapter-toc-list"
               role="list"
               aria-label="Chapter list"
               glideRadius="6px"
               className="p-1"
             >
-              {chapters.map((ch) => {
+              {filteredChapters.map((ch) => {
                 const isCurrent = ch.chapterIndex === doc.currentChapterIndex;
                 const isNew = syncState.sessionNewIds.has(ch.id);
 
@@ -603,13 +985,20 @@ export function BookIndexView({ documentId }: BookIndexViewProps) {
                     ) : null}
 
                     <span
-                      className={`tnum font-mono text-[11.5px] ${
+                      className={`tnum inline-flex items-center gap-1.5 font-mono text-[11.5px] ${
                         isCurrent
                           ? 'font-medium text-[var(--accent-lamp)]'
                           : 'text-[var(--ink-muted)]'
                       }`}
                     >
-                      {String(ch.chapterIndex + 1).padStart(2, '0')}
+                      <span>{String(ch.chapterIndex + 1).padStart(2, '0')}</span>
+                      {!isCurrent && ch.scrollOffsetPx > 0 ? (
+                        <span
+                          role="img"
+                          aria-label="Saved reading position"
+                          className="h-1 w-1 shrink-0 rounded-full bg-[var(--accent-lamp-deep)]"
+                        />
+                      ) : null}
                     </span>
 
                     <span className="flex min-w-0 items-center gap-2">
@@ -634,7 +1023,12 @@ export function BookIndexView({ documentId }: BookIndexViewProps) {
                     </span>
 
                     <span className="flex items-center justify-end">
-                      {isCurrent && doc.scrollProgress > 0 ? (
+                      {isCurrent && ch.scrollOffsetPx > 0 ? (
+                        <span className="font-mono text-[11px] text-[var(--accent-lamp)]">
+                          In progress
+                        </span>
+                      ) : isCurrent &&
+                        (hasReadingProgress || doc.lastReadAt !== null) ? (
                         <span className="font-mono text-[11px] text-[var(--accent-lamp)]">
                           Current
                         </span>

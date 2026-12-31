@@ -4,8 +4,8 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { RotateCcw, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { formatRelativeTime } from '@/components/desk/pin-utils';
-import { usePauseLenis } from '@/components/shell/WorkspaceOverlayContext';
 import { GlideHighlightList } from '@/components/ui/GlideHighlightList';
+import { ModalPortal } from '@/components/ui/ModalPortal';
 import { AppTooltip, TooltipGroup } from '@/components/ui/Tooltip';
 import { db } from '@/lib/db/dexie';
 import { restoreLocal } from '@/lib/db/mutations';
@@ -23,7 +23,6 @@ export function TrashPurgeModal() {
   const { toast } = useToast();
   const [reviewOpen, setReviewOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
-  usePauseLenis(reviewOpen || confirmOpen);
 
   useEffect(() => {
     if (!reviewOpen && !confirmOpen) return;
@@ -170,12 +169,12 @@ export function TrashPurgeModal() {
         ) : null}
       </div>
 
-      {reviewOpen ? (
+      <ModalPortal open={reviewOpen}>
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="review-trash-title"
-          className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[rgba(0,0,0,0.72)] p-4"
+          className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--bg-modal-scrim)] p-4"
           onClick={(event) => {
             if (event.target === event.currentTarget) {
               setReviewOpen(false);
@@ -264,14 +263,14 @@ export function TrashPurgeModal() {
             </div>
           </div>
         </div>
-      ) : null}
+      </ModalPortal>
 
-      {confirmOpen ? (
+      <ModalPortal open={confirmOpen}>
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="purge-trash-title"
-          className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[rgba(0,0,0,0.72)] p-4"
+          className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--bg-modal-scrim)] p-4"
           onClick={(event) => {
             if (event.target === event.currentTarget) {
               setConfirmOpen(false);
@@ -310,7 +309,7 @@ export function TrashPurgeModal() {
             </div>
           </div>
         </div>
-      ) : null}
+      </ModalPortal>
     </div>
   );
 }

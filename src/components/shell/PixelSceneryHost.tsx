@@ -16,9 +16,26 @@ const ATLAS_W = 128;
 const ATLAS_H = 96;
 const FRAME_INTERVAL_MS = 1000 / 12;
 const HORIZON_CHECK_INTERVAL_MS = 10 * 60 * 1000;
+const SCENE_PRELOAD_SRCS = [
+  '/scenes/desk.png',
+  '/scenes/library.png',
+  '/scenes/notes.png',
+  '/scenes/board.png',
+  '/scenes/settings.png',
+  '/scenes/props-fx.png',
+] as const;
 
 type SceneKey = 'desk' | 'library' | 'notes' | 'board' | 'settings' | 'login';
 type HorizonTone = 'midnight' | 'dawn' | 'dusk';
+
+const SCENE_ORDER: Record<SceneKey, number> = {
+  login: -1,
+  desk: 0,
+  library: 1,
+  notes: 2,
+  board: 3,
+  settings: 4,
+};
 
 interface ShootingStarState {
   active: boolean;
@@ -484,17 +501,65 @@ export function PixelSceneryHost() {
   const scene = mapPathnameToScene(pathname);
 
   const skyCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const skyAnimRef = useRef<Animation | null>(null);
   const sceneStageRef = useRef<HTMLDivElement | null>(null);
   const incomingLayerRef = useRef<HTMLDivElement | null>(null);
   const outgoingLayerRef = useRef<HTMLDivElement | null>(null);
+  const irisRef = useRef<HTMLDivElement | null>(null);
+  const irisAnimRef = useRef<Animation | null>(null);
+  const prevSceneRef = useRef<SceneKey>(scene);
+  const prevIrisSceneRef = useRef<SceneKey>(scene);
+  const navDirRef = useRef<1 | -1>(1);
+  const clearTimerRef = useRef<number | null>(null);
   const [layers, setLayers] = useState<{ current: SceneKey; outgoing: SceneKey | null }>({
     current: scene,
     outgoing: null,
   });
 
-  if (layers.current !== scene) {
-    setLayers({ current: scene, outgoing: layers.current });
-  }
+  useEffect(() => {
+    if (prevSceneRef.current === scene) return;
+    prevSceneRef.current = scene;
+
+    if (clearTimerRef.current !== null) {
+      window.clearTimeout(clearTimerRef.current);
+      clearTimerRef.current = null;
+    }
+
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setLayers((prev) =>
+        prev.current === scene ? prev : { current: scene, outgoing: prev.current },
+      );
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [scene]);
+
+  // Idle-preload real scene PNGs once after mount so first-visit room switches never decode-flash
+  useEffect(() => {
+    const preload = () => {
+      for (const src of SCENE_PRELOAD_SRCS) {
+        const img = new window.Image();
+        img.decoding = 'async';
+        img.src = src;
+      }
+    };
+
+    if (typeof window.requestIdleCallback === 'function') {
+      const idleId = window.requestIdleCallback(preload);
+      return () => {
+        window.cancelIdleCallback(idleId);
+      };
+    }
+
+    const timerId = window.setTimeout(preload, 300);
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, []);
 
   // Exact fractional-DPI integer scale + --px root variable (zero React re-renders)
   useEffect(() => {
@@ -644,7 +709,8 @@ export function PixelSceneryHost() {
     };
   }, []);
 
-  // Tier 2 snappy 150ms incoming / 100ms outgoing crossfade on route change
+  // Tier 2 zero-dip GPU crossfade with mid-plane camera zoom + directional parallax:
+  // outgoing pulls smoothly forward/past while incoming settles from subtle zoom-in back to 1:1 pixels.
   const { current: currentScene, outgoing: outgoingScene } = layers;
   useLayoutEffect(() => {
     if (!outgoingScene) return;
@@ -653,36 +719,148 @@ export function PixelSceneryHost() {
     const reduced =
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const dir = navDirRef.current;
 
     let incomingAnim: Animation | undefined;
     let outgoingAnim: Animation | undefined;
     if (!reduced) {
       if (incomingEl && typeof incomingEl.animate === 'function') {
-        incomingAnim = incomingEl.animate([{ opacity: 0 }, { opacity: 1 }], {
-          duration: 150,
-          easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
-          fill: 'none',
-        });
+        incomingAnim = incomingEl.animate(
+          [
+            {
+              opacity: 0,
+              transform: `translate3d(${dir * 1.4}%, 0.4%, 0) scale(1.055)`,
+            },
+            {
+              opacity: 1,
+              transform: 'translate3d(0, 0, 0) scale(1)',
+            },
+          ],
+          {
+            duration: 360,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            fill: 'none',
+          },
+        );
       }
       if (outgoingEl && typeof outgoingEl.animate === 'function') {
-        outgoingAnim = outgoingEl.animate([{ opacity: 1 }, { opacity: 0 }], {
-          duration: 100,
-          easing: 'ease-out',
-          fill: 'forwards',
-        });
+        outgoingAnim = outgoingEl.animate(
+          [
+            {
+              opacity: 1,
+              transform: 'translate3d(0, 0, 0) scale(1)',
+            },
+            {
+              opacity: 0,
+              transform: `translate3d(${-dir * 1.4}%, -0.4%, 0) scale(1.055)`,
+            },
+          ],
+          {
+            duration: 300,
+            easing: 'cubic-bezier(0.4, 0, 1, 1)',
+            fill: 'forwards',
+          },
+        );
       }
     }
 
-    const timer = window.setTimeout(() => {
+    if (clearTimerRef.current !== null) {
+      window.clearTimeout(clearTimerRef.current);
+    }
+    clearTimerRef.current = window.setTimeout(() => {
+      clearTimerRef.current = null;
       setLayers((prev) => (prev.outgoing ? { current: prev.current, outgoing: null } : prev));
-    }, reduced ? 20 : 160);
+    }, reduced ? 20 : 380);
 
     return () => {
-      window.clearTimeout(timer);
+      if (clearTimerRef.current !== null) {
+        window.clearTimeout(clearTimerRef.current);
+        clearTimerRef.current = null;
+      }
       incomingAnim?.cancel();
       outgoingAnim?.cancel();
     };
   }, [currentScene, outgoingScene]);
+
+  // Synchronized 3-plane parallax direction (--nav-dir), far sky depth zoom, and cinema feathered iris
+  useLayoutEffect(() => {
+    if (prevIrisSceneRef.current === scene) return;
+    const prevScene = prevIrisSceneRef.current;
+    prevIrisSceneRef.current = scene;
+
+    const dir: 1 | -1 = SCENE_ORDER[scene] >= SCENE_ORDER[prevScene] ? 1 : -1;
+    navDirRef.current = dir;
+    document.documentElement.style.setProperty('--nav-dir', String(dir));
+
+    const irisEl = irisRef.current;
+    const skyEl = skyCanvasRef.current;
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) return;
+
+    if (skyEl && typeof skyEl.animate === 'function') {
+      skyAnimRef.current?.cancel();
+      skyAnimRef.current = skyEl.animate(
+        [
+          {
+            transform: 'translate3d(0, 0, 0) scale(1)',
+            offset: 0,
+            easing: 'cubic-bezier(0.32, 0, 0.2, 1)',
+          },
+          {
+            transform: `translate3d(${-dir * 0.45}%, -0.2%, 0) scale(1.024)`,
+            offset: 0.32,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          },
+          {
+            transform: 'translate3d(0, 0, 0) scale(1)',
+            offset: 1,
+          },
+        ],
+        {
+          duration: 420,
+          fill: 'none',
+        },
+      );
+    }
+
+    if (irisEl && typeof irisEl.animate === 'function') {
+      irisAnimRef.current?.cancel();
+      irisAnimRef.current = irisEl.animate(
+        [
+          {
+            transform: 'translate3d(-50%, -50%, 0) scale(1.22)',
+            opacity: 0,
+            offset: 0,
+            easing: 'cubic-bezier(0.32, 0, 0.2, 1)',
+          },
+          {
+            transform: 'translate3d(-50%, -50%, 0) scale(0.46)',
+            opacity: 0.92,
+            offset: 0.28,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          },
+          {
+            transform: 'translate3d(-50%, -50%, 0) scale(1.32)',
+            opacity: 0,
+            offset: 1,
+          },
+        ],
+        {
+          duration: 460,
+          fill: 'none',
+        },
+      );
+    }
+  }, [scene]);
+
+  useEffect(() => {
+    return () => {
+      skyAnimRef.current?.cancel();
+      irisAnimRef.current?.cancel();
+    };
+  }, []);
 
   const stageStyle: CSSProperties = {
     width: '100vw',
@@ -691,67 +869,74 @@ export function PixelSceneryHost() {
 
   return (
     <>
-      {/* Tier 1: Persistent OLED Midnight Sky */}
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed inset-0 z-[var(--z-sky)] flex items-center justify-center overflow-hidden bg-[var(--bg-room)]"
+        className="pixel-scenery-layer pointer-events-none fixed inset-0 z-[var(--z-sky)]"
       >
-        <canvas
-          ref={skyCanvasRef}
-          width={STAGE_W}
-          height={STAGE_H}
-          className="pixel-art shrink-0 object-cover"
-          style={stageStyle}
-        />
-      </div>
+        {/* Tier 1: Persistent OLED Midnight Sky */}
+        <div className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center overflow-hidden bg-[var(--bg-room)]">
+          <canvas
+            ref={skyCanvasRef}
+            width={STAGE_W}
+            height={STAGE_H}
+            className="pixel-art shrink-0 object-cover"
+            style={stageStyle}
+          />
+        </div>
 
-      {/* Tier 2: Per-Route Pixel Room PNG + CSS steps() Props */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 z-[var(--z-scene)] flex items-center justify-center overflow-hidden"
-      >
-        <div ref={sceneStageRef} className="relative shrink-0" style={stageStyle}>
-          {outgoingScene ? (
+        {/* Tier 2: Per-Route Pixel Room PNG + CSS steps() Props */}
+        <div className="pointer-events-none absolute inset-0 z-[1] flex items-center justify-center overflow-hidden">
+          <div ref={sceneStageRef} className="relative shrink-0" style={stageStyle}>
+            {outgoingScene ? (
+              <div
+                ref={outgoingLayerRef}
+                key={`out-${outgoingScene}`}
+                className="absolute inset-0 opacity-100"
+              >
+                <Image
+                  src={`/scenes/${outgoingScene}.png`}
+                  alt=""
+                  width={STAGE_W}
+                  height={STAGE_H}
+                  unoptimized
+                  draggable={false}
+                  className="pixel-art h-full w-full select-none object-cover"
+                />
+                <ScenePropsLayer scene={outgoingScene} />
+              </div>
+            ) : null}
+
             <div
-              ref={outgoingLayerRef}
-              key={`out-${outgoingScene}`}
+              ref={incomingLayerRef}
+              key={`in-${currentScene}`}
               className="absolute inset-0 opacity-100"
             >
               <Image
-                src={`/scenes/${outgoingScene}.png`}
+                src={`/scenes/${currentScene}.png`}
                 alt=""
                 width={STAGE_W}
                 height={STAGE_H}
                 unoptimized
+                priority
                 draggable={false}
                 className="pixel-art h-full w-full select-none object-cover"
               />
-              <ScenePropsLayer scene={outgoingScene} />
+              <ScenePropsLayer scene={currentScene} />
             </div>
-          ) : null}
-
-          <div
-            ref={incomingLayerRef}
-            key={`in-${currentScene}`}
-            className="absolute inset-0 opacity-100"
-          >
-            <Image
-              src={`/scenes/${currentScene}.png`}
-              alt=""
-              width={STAGE_W}
-              height={STAGE_H}
-              unoptimized
-              priority
-              draggable={false}
-              className="pixel-art h-full w-full select-none object-cover"
-            />
-            <ScenePropsLayer scene={currentScene} />
           </div>
         </div>
+
+        {/* Legibility Scrim keeping central content corridor readable */}
+        <div className="room-ambient-backdrop" />
       </div>
 
-      {/* Legibility Scrim keeping central content corridor readable */}
-      <div aria-hidden="true" className="room-ambient-backdrop" />
+      {/* Feathered circular cinema vignette iris above room content (z: 15), below chrome/Mochi */}
+      <div
+        aria-hidden="true"
+        className="scene-iris-layer pointer-events-none fixed inset-0 z-[15] overflow-hidden"
+      >
+        <div ref={irisRef} className="scene-iris-vignette" />
+      </div>
     </>
   );
 }

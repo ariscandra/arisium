@@ -2,7 +2,7 @@
 
 import { useState, type FormEvent } from 'react';
 import { Shuffle, X } from 'lucide-react';
-import { usePauseLenis } from '@/components/shell/WorkspaceOverlayContext';
+import { ModalPortal } from '@/components/ui/ModalPortal';
 import { isValidHexColor, normalizeHexColor } from '@/lib/color-utils';
 import { mutateLocal } from '@/lib/db/mutations';
 import { useHotkey } from '@/lib/hooks/use-hotkey';
@@ -23,7 +23,6 @@ export interface EditBookPopoverProps {
 }
 
 export function EditBookPopover({ doc, onClose, onSaved }: EditBookPopoverProps) {
-  usePauseLenis(true);
   const initialAccent = doc.coverAccent?.trim() || 'indigo';
   const initialResolved = resolveCoverStyle(initialAccent);
 
@@ -124,12 +123,13 @@ export function EditBookPopover({ doc, onClose, onSaved }: EditBookPopoverProps)
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[rgba(0,0,0,0.72)] p-4 backdrop-blur-[2px]"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
+    <ModalPortal open>
+      <div
+        className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--bg-modal-scrim)] p-4"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) onClose();
+        }}
+      >
       <div
         role="dialog"
         aria-modal="true"
@@ -326,6 +326,7 @@ export function EditBookPopover({ doc, onClose, onSaved }: EditBookPopoverProps)
           </div>
         </form>
       </div>
-    </div>
+      </div>
+    </ModalPortal>
   );
 }

@@ -18,7 +18,11 @@
     "test:notes": "tsx scripts/self-check-notes.ts",
     "test:board": "tsx scripts/self-check-board-calendar.ts",
     "test:mochi-pet": "tsx scripts/self-check-mochi-pet.ts",
-    "test:mochi-ai": "tsx scripts/self-check-mochi-ai.ts"
+    "test:mochi-ai": "tsx scripts/self-check-mochi-ai.ts",
+    "test:text-hygiene": "tsx scripts/self-check-text-hygiene.ts",
+    "test:reading-pos": "tsx scripts/self-check-reading-position.ts",
+    "test:library-tags": "tsx scripts/self-check-library-tags.ts",
+    "test:date-picker": "tsx scripts/self-check-date-picker.ts"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.149",

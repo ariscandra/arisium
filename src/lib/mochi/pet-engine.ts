@@ -506,6 +506,12 @@ export class MochiPetEngine {
     this.stateElapsedMs = 0;
     this.earTwitchRemainingMs = 0;
 
+    if (next !== 'HELD' && next !== 'FALL' && next !== 'POUNCE') {
+      this.liftY = 0;
+      this.vy = 0;
+      this.fallTargetX = null;
+    }
+
     if (next !== 'EAT_TREAT') {
       this.eatingFromBowl = false;
       this.bowlEatMidpointFired = false;
@@ -696,7 +702,14 @@ export class MochiPetEngine {
     return true;
   }
 
+  private isAirborne(): boolean {
+    return (
+      this.anim === 'HELD' || this.anim === 'FALL' || this.anim === 'POUNCE'
+    );
+  }
+
   public triggerBellyRub(nowMs = this.nowFn()): void {
+    if (this.isAirborne()) return;
     this.markUserActivity(nowMs);
     this.manualNap = false;
     this.walkTargetX = null;
@@ -708,6 +721,7 @@ export class MochiPetEngine {
   }
 
   public dropTreat(targetX?: number, nowMs = this.nowFn()): void {
+    if (this.isAirborne()) return;
     this.markUserActivity(nowMs);
     this.manualNap = false;
     this.walkingToBowl = false;
@@ -758,7 +772,7 @@ export class MochiPetEngine {
     source: 'bowl' | 'button' | 'auto' = 'bowl',
     nowMs = this.nowFn(),
   ): void {
-    if (this.anim === 'HELD' || this.anim === 'FALL') return;
+    if (this.isAirborne()) return;
 
     if (source !== 'auto') {
       this.markUserActivity(nowMs);
@@ -812,6 +826,7 @@ export class MochiPetEngine {
   }
 
   public nap(nowMs = this.nowFn()): void {
+    if (this.isAirborne()) return;
     this.markUserActivity(nowMs);
     this.manualNap = true;
     this.walkTargetX = null;
@@ -900,7 +915,7 @@ export class MochiPetEngine {
     durationMs = 2200,
     nowMs = this.nowFn(),
   ): void {
-    if (this.anim === 'HELD' || this.anim === 'FALL') return;
+    if (this.isAirborne()) return;
     const mapped = PET_REACTION_TO_ANIM[animation];
     if (mapped === 'STARTLED_ALERT' && nowMs < this.alertCooldownUntilMs) {
       return;
@@ -945,7 +960,7 @@ export class MochiPetEngine {
       this.walkingToBowl = false;
       this.droppedTreat = null;
 
-      if (this.anim === 'HELD' || this.anim === 'FALL') {
+      if (this.isAirborne()) {
         return;
       }
 
@@ -1028,11 +1043,14 @@ export class MochiPetEngine {
     this.markUserActivity(nowMs);
     if (open) {
       this.manualNap = false;
+      if (this.isAirborne()) {
+        return;
+      }
       this.walkTargetX = null;
       this.walkingToBowl = false;
       if (this.streaming) {
         this.setAnim('THINKING');
-      } else if (this.anim !== 'HELD' && this.anim !== 'FALL') {
+      } else {
         this.setAnim('MEOW_CHAT');
         this.playSfx('meow');
       }
@@ -1055,6 +1073,10 @@ export class MochiPetEngine {
 
   public setStreaming(active: boolean, nowMs = this.nowFn()): void {
     this.streaming = active;
+    this.markUserActivity(nowMs);
+    if (this.isAirborne()) {
+      return;
+    }
     if (active) {
       this.manualNap = false;
       this.walkTargetX = null;
@@ -1062,7 +1084,6 @@ export class MochiPetEngine {
     } else if (this.anim === 'THINKING') {
       this.setAnim(this.chatOpen ? 'ATTENTIVE_CHAT' : 'IDLE_SIT');
     }
-    this.markUserActivity(nowMs);
   }
 
   public onRouteChanged(nowMs = this.nowFn()): void {
@@ -1072,8 +1093,7 @@ export class MochiPetEngine {
       this.config.reducedMotion ||
       this.chatOpen ||
       this.anim === 'CURL_SLEEP' ||
-      this.anim === 'HELD' ||
-      this.anim === 'FALL'
+      this.isAirborne()
     ) {
       return;
     }
@@ -1376,6 +1396,14 @@ export class MochiPetEngine {
   private updatePhysics(dtSec: number, dtMs: number, nowMs: number): void {
     const [runwayMin, runwayMax] = this.getRunwayBounds();
     const [patrolMin, patrolMax] = this.getActivePatrolBounds();
+
+    // Safety release if HELD ever exceeds its 60s timeout (e.g. lost pointerup/blur)
+    if (this.anim === 'HELD') {
+      if (this.stateElapsedMs >= this.stateDurationMs) {
+        this.releaseHold(nowMs);
+      }
+      return;
+    }
 
     // Gravity fall after scruff pickup release
     if (this.anim === 'FALL') {

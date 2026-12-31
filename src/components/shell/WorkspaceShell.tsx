@@ -138,15 +138,15 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
   });
 
   return (
-    <div className="relative z-[var(--z-content)] flex min-h-dvh flex-col">
+    <div className="relative flex min-h-dvh flex-col">
       <TopUtilityStrip />
       <main
         className={
           isNotesStudio
-            ? 'w-full flex-1 pb-0'
+            ? 'relative z-[var(--z-content)] w-full flex-1 pb-0'
             : isReader
-              ? 'w-full flex-1 pb-[var(--bottom-safe-area)]'
-              : 'w-full flex-1 px-4 pt-5 pb-[var(--bottom-safe-area)] lg:px-6'
+              ? 'relative z-[var(--z-content)] w-full flex-1 pb-[var(--bottom-safe-area)]'
+              : 'relative z-[var(--z-content)] w-full flex-1 px-4 pt-5 pb-[var(--bottom-safe-area)] lg:px-6'
         }
       >
         {children}

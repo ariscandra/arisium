@@ -15,6 +15,10 @@ import {
   Settings,
   VolumeX,
 } from 'lucide-react';
+import {
+  StudyTimerPopover,
+  useStudyTimerBackgroundTick,
+} from '@/components/shell/StudyTimerPopover';
 import { useSync } from '@/components/shell/SyncProvider';
 import { useWorkspaceOverlays } from '@/components/shell/WorkspaceOverlayContext';
 import { AppTooltip, TooltipGroup } from '@/components/ui/Tooltip';
@@ -59,6 +63,8 @@ export function TopUtilityStrip() {
   );
   const calendarNeedsReconnect =
     calendarStatusMeta?.value === 'reconnect_needed';
+
+  useStudyTimerBackgroundTick();
 
   if (isFocusedStudioRoute(pathname)) {
     return null;
@@ -173,8 +179,8 @@ export function TopUtilityStrip() {
             <img
               src="/brand/logo-full.png"
               alt="arisium"
-              width={64}
-              height={26}
+              width={86}
+              height={24}
               className="pixel-art h-[24px] w-auto select-none"
               fetchPriority="high"
             />
@@ -284,6 +290,8 @@ export function TopUtilityStrip() {
                 </button>
               </AppTooltip>
             )}
+
+            <StudyTimerPopover />
 
             <Popover.Root open={audioOpen} onOpenChange={setAudioOpen}>
               <AppTooltip

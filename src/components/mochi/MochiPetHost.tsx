@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -105,7 +106,7 @@ import {
 } from '@/lib/mochi/sprite-manifest';
 import { createDefaultMochiState, type MochiState } from '@/lib/types';
 
-const LEDGE_GROUND_Y_PX = 48; // Matches --mochi-ground-y / --ledge-height
+const LEDGE_GROUND_Y_PX = 45; // Matches --mochi-ground-y (calc(var(--ledge-height) - 3px))
 const DRAG_HYSTERESIS_PX = 10;
 const STUDY_NUDGE_COOLDOWN_MS = 15 * 60 * 1000; // 15 minutes
 const NUDGE_AUTO_FADE_MS = 18_000; // 18 seconds
@@ -320,11 +321,11 @@ export function MochiPetHost() {
   const [droppedTreatX, setDroppedTreatX] = useState<number | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isBowlDragging, setIsBowlDragging] = useState(false);
-  const [bowlEmpty, setBowlEmpty] = useState(false);
 
   const bubbleRemainingRef = useRef<number>(BUBBLE_DEFAULT_DURATION_MS);
   const bubbleStartedAtRef = useRef<number | null>(null);
   const bubbleWidthRef = useRef<number>(240);
+  const lastBubblePosKeyRef = useRef<string>('');
 
   useEffect(() => {
     metricsRef.current = metrics;
@@ -395,7 +396,6 @@ export function MochiPetHost() {
       nowMs = Date.now(),
     ) => {
       const snap = bowl.getSnapshot(nowMs);
-      setBowlEmpty(snap.foodLevel <= 0);
       workspaceBus.emit('mochi:bowl-state', {
         x: Math.round(snap.x),
         xRatio: snap.xRatio,
@@ -706,13 +706,9 @@ export function MochiPetHost() {
     }
   }, [calendarMeta, ensureEngine]);
 
-  // Emit route:changed when workspace pathname changes
+  // Keep latest pathname ref for proactive checks (WorkspaceShell is the single route:changed emitter)
   useEffect(() => {
-    if (prevPathnameRef.current !== pathname) {
-      const from = prevPathnameRef.current;
-      prevPathnameRef.current = pathname;
-      workspaceBus.emit('route:changed', { from, to: pathname });
-    }
+    prevPathnameRef.current = pathname;
   }, [pathname]);
 
   // Subscribe to workspaceBus events, reduced motion, visibilitychange, and activity tracking
@@ -805,7 +801,8 @@ export function MochiPetHost() {
       const canReact =
         engine.anim !== 'CURL_SLEEP' &&
         engine.anim !== 'HELD' &&
-        engine.anim !== 'FALL';
+        engine.anim !== 'FALL' &&
+        engine.anim !== 'POUNCE';
 
       if (canReact) {
         engine.triggerReaction('jump_joy', undefined, 2600, nowMs);
@@ -916,6 +913,32 @@ export function MochiPetHost() {
       }
     };
 
+    const handleWindowBlur = () => {
+      const down = pointerDownRef.current;
+      if (down?.dragging || engine.anim === 'HELD') {
+        pointerDownRef.current = null;
+        setIsDragging(false);
+        engine.releaseHold();
+        persistPassiveSnapshot();
+      } else if (down) {
+        pointerDownRef.current = null;
+      }
+
+      const bowlDown = bowlPointerDownRef.current;
+      if (bowlDown?.dragging || bowl.dragging) {
+        bowlPointerDownRef.current = null;
+        setIsBowlDragging(false);
+        const nowMs = Date.now();
+        const result = bowl.pointerUp(nowMs);
+        emitBowlState(bowl, 'drag', nowMs);
+        if (result.droppedXRatio !== null) {
+          scheduleBowlXRatioPersist(result.droppedXRatio);
+        }
+      } else if (bowlDown) {
+        bowlPointerDownRef.current = null;
+      }
+    };
+
     window.addEventListener('keydown', handleKeydown, { passive: true });
     window.addEventListener('pointerdown', handleWindowPointerDown, {
       passive: true,
@@ -923,6 +946,7 @@ export function MochiPetHost() {
     window.addEventListener('pointermove', handleWindowPointerMove, {
       passive: true,
     });
+    window.addEventListener('blur', handleWindowBlur);
     window.addEventListener('beforeunload', persistPassiveSnapshot);
 
     const persistTimer = window.setInterval(persistPassiveSnapshot, 45_000);
@@ -945,6 +969,7 @@ export function MochiPetHost() {
       window.removeEventListener('keydown', handleKeydown);
       window.removeEventListener('pointerdown', handleWindowPointerDown);
       window.removeEventListener('pointermove', handleWindowPointerMove);
+      window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('beforeunload', persistPassiveSnapshot);
       window.clearInterval(persistTimer);
       window.clearInterval(bowlRefillTimer);
@@ -954,11 +979,13 @@ export function MochiPetHost() {
     };
   }, [
     checkBowlAutoRefill,
+    emitBowlState,
     ensureBowlEngine,
     ensureEngine,
     persistPassiveSnapshot,
     refillBowl,
     runEventBubbleCheck,
+    scheduleBowlXRatioPersist,
     showNudge,
   ]);
 
@@ -1025,12 +1052,15 @@ export function MochiPetHost() {
   const activeBubbleId = activeBubble?.id ?? null;
   const activeBubbleDuration = activeBubble?.durationMs ?? BUBBLE_DEFAULT_DURATION_MS;
 
-  // Measure and anchor speech bubble immediately on mount/resize (zero frame-0 flash, zero RAF reflow)
-  useEffect(() => {
-    if (!activeBubbleId || chatOpen) return;
+  // Measure and anchor speech bubble synchronously before first paint (zero frame-0 flash, zero RAF reflow)
+  useLayoutEffect(() => {
+    if (!activeBubbleId || chatOpen) {
+      lastBubblePosKeyRef.current = '';
+      return;
+    }
     const el = bubbleRef.current;
-    const engine = engineRef.current;
-    if (!el || !engine) return;
+    if (!el) return;
+    const engine = ensureEngine();
     const m = metricsRef.current;
     const bw = el.offsetWidth || 240;
     bubbleWidthRef.current = bw;
@@ -1041,10 +1071,14 @@ export function MochiPetHost() {
       Math.min(m.viewportWidth - bw - 16, mochiCenterX - bw / 2),
     );
     const snappedLeft = Math.round(clampedLeft * m.dpr) / m.dpr;
-    const tailX = Math.max(14, Math.min(bw - 14, mochiCenterX - snappedLeft));
+    const roundedTailX = Math.round(
+      Math.max(14, Math.min(bw - 14, mochiCenterX - snappedLeft)),
+    );
     el.style.transform = `translate3d(${snappedLeft}px, 0, 0)`;
-    el.style.setProperty('--tail-x', `${Math.round(tailX)}px`);
-  }, [activeBubbleId, chatOpen, metrics.viewportWidth]);
+    el.style.setProperty('--tail-x', `${roundedTailX}px`);
+    lastBubblePosKeyRef.current = `${snappedLeft}:${roundedTailX}`;
+    el.style.visibility = 'visible';
+  }, [activeBubbleId, chatOpen, ensureEngine, metrics.mochiCssPx, metrics.viewportWidth]);
 
   // Auto-dismiss timer for stepped pixel speech bubble (pauses on hover/focus)
 
@@ -1114,15 +1148,15 @@ export function MochiPetHost() {
           stageRef.current.style.transform = `translate3d(${snappedX}px, ${snappedY}px, 0)`;
         }
         if (shadowRef.current) {
-          const shadowScale = Math.max(0.58, 1 - engine.liftY / 110);
+          const shadowScale = Math.max(0.72, 1 - engine.liftY * 0.0045);
           const shadowOpacity =
-            engine.liftY > 48 ? 0 : Math.max(0.22, 1 - engine.liftY / 72);
+            Math.max(0.15, 0.72 - engine.liftY * 0.015) / 0.72;
           shadowRef.current.style.transform = `translate3d(-50%, ${-snappedY}px, 0) scaleX(${shadowScale.toFixed(3)})`;
           shadowRef.current.style.opacity = shadowOpacity.toFixed(3);
         }
       }
 
-      // 2. Keep stepped pixel bubble clamped inside viewport with sliding --tail-x (zero layout reads)
+      // 2. Keep stepped pixel bubble clamped inside viewport with sliding --tail-x (dirty-key guarded, zero layout reads)
       if (bubbleRef.current) {
         const bw = bubbleWidthRef.current;
         const vw = m.viewportWidth;
@@ -1130,12 +1164,15 @@ export function MochiPetHost() {
         const rawLeft = mochiCenterX - bw / 2;
         const clampedLeft = Math.max(16, Math.min(vw - bw - 16, rawLeft));
         const snappedBubbleLeft = Math.round(clampedLeft * dpr) / dpr;
-        const tailX = Math.max(
-          14,
-          Math.min(bw - 14, mochiCenterX - snappedBubbleLeft),
+        const roundedTailX = Math.round(
+          Math.max(14, Math.min(bw - 14, mochiCenterX - snappedBubbleLeft)),
         );
-        bubbleRef.current.style.transform = `translate3d(${snappedBubbleLeft}px, 0, 0)`;
-        bubbleRef.current.style.setProperty('--tail-x', `${Math.round(tailX)}px`);
+        const bubblePosKey = `${snappedBubbleLeft}:${roundedTailX}`;
+        if (bubblePosKey !== lastBubblePosKeyRef.current) {
+          lastBubblePosKeyRef.current = bubblePosKey;
+          bubbleRef.current.style.transform = `translate3d(${snappedBubbleLeft}px, 0, 0)`;
+          bubbleRef.current.style.setProperty('--tail-x', `${roundedTailX}px`);
+        }
       }
 
       // 3. Direct DOM transform for free-standing Bowl & its 2px contact shadow
@@ -1149,11 +1186,9 @@ export function MochiPetHost() {
           bowlRef.current.style.transform = `translate3d(${snappedBowlX}px, ${snappedBowlY}px, 0)`;
         }
         if (bowlShadowRef.current) {
-          const bScale = bowlSnap.dragging
-            ? 0.55
-            : Math.max(0.65, 1 - bowlSnap.liftY / 100);
+          const bScale = Math.max(0.72, 1 - bowlSnap.liftY * 0.0045);
           const bOpacity =
-            bowlSnap.liftY > 40 ? 0 : bowlSnap.dragging ? 0.35 : 0.72;
+            Math.max(0.15, 0.72 - bowlSnap.liftY * 0.015) / 0.72;
           bowlShadowRef.current.style.transform = `translate3d(-50%, ${-snappedBowlY}px, 0) scaleX(${bScale.toFixed(3)})`;
           bowlShadowRef.current.style.opacity = bOpacity.toFixed(3);
         }
@@ -1884,22 +1919,15 @@ export function MochiPetHost() {
     ];
   }, [emitBowlState, ensureBowlEngine, persistBowlPatch, refillBowl]);
 
-  const calendarReconnectNeeded = calendarMeta?.value === 'reconnect_needed';
-  const hitBoxTitle = calendarReconnectNeeded
-    ? 'Mochi · Google Calendar needs reconnect'
-    : 'Mochi · Click to chat, stroke to pet, right-click for menu';
-  const bowlTitle = bowlEmpty
-    ? 'Mochi food bowl · Empty · Click to refill, drag to move'
-    : 'Mochi food bowl · Click to call Mochi, drag to move';
-
   const mochiGroundOffsetPx =
     (PERSIAN_ART_SIZE - 1 - PERSIAN_GROUND_Y) * metrics.cssScale;
   const bowlGroundOffsetPx =
     (BOWL_ART_HEIGHT - 1 - BOWL_GROUND_Y) * metrics.cssScale;
 
-  const bubbleBottomStyle: CSSProperties = {
+  const bubbleAnchorStyle: CSSProperties = {
     left: 0,
     bottom: `calc(var(--mochi-ground-y) + ${metrics.mochiCssPx}px + 10px)`,
+    visibility: 'hidden',
   };
 
   return (
@@ -1944,9 +1972,11 @@ export function MochiPetHost() {
           aria-hidden="true"
           className="pointer-events-none absolute bottom-0 left-1/2"
           style={{
-            width: `${Math.round(metrics.bowlCssW * 0.72)}px`,
+            width: `${Math.round(metrics.bowlCssW * 0.76)}px`,
             height: '2px',
-            backgroundColor: 'rgba(0, 0, 0, 0.75)',
+            backgroundColor: 'rgba(0, 0, 0, 0.72)',
+            boxShadow:
+              '-1px 0 0 rgba(0, 0, 0, 0.32), 1px 0 0 rgba(0, 0, 0, 0.32)',
             transform: 'translate3d(-50%, 0, 0)',
           }}
         />
@@ -1971,7 +2001,6 @@ export function MochiPetHost() {
             role="button"
             tabIndex={0}
             aria-label="Mochi food bowl"
-            title={bowlTitle}
             data-mochi-bowl="true"
             onPointerDown={handleBowlPointerDown}
             onPointerMove={handleBowlPointerMove}
@@ -1999,61 +2028,66 @@ export function MochiPetHost() {
         </AppContextMenu>
       </div>
 
-      {/* Stepped Pixel Proactive Speech Bubble (R6) */}
+      {/* Stepped Pixel Proactive Speech Bubble (R6, R3-3) */}
       {activeBubble && !chatOpen ? (
         <div
           ref={bubbleRef}
-          role="status"
-          aria-live="polite"
-          tabIndex={0}
-          style={bubbleBottomStyle}
-          onMouseEnter={() => setBubbleHovered(true)}
-          onMouseLeave={() => setBubbleHovered(false)}
-          onFocus={() => setBubbleFocused(true)}
-          onBlur={() => setBubbleFocused(false)}
-          onKeyDown={handleBubbleKeyDown}
-          className="mochi-pixel-bubble pointer-events-auto will-change-transform focus-visible:outline-2 focus-visible:outline-[var(--border-focus)]"
+          style={bubbleAnchorStyle}
+          className="mochi-pixel-bubble-anchor pointer-events-auto will-change-transform"
         >
-          <div className="flex items-start justify-between gap-2">
-            {activeBubble.kicker ? (
-              <span className="font-pixel text-[10px] leading-[1.2] tracking-[0.04em] text-[var(--accent-lamp)]">
-                {activeBubble.kicker}
-              </span>
-            ) : (
-              <span aria-hidden="true" />
-            )}
-            <button
-              type="button"
-              onClick={dismissActiveBubble}
-              aria-label="Dismiss message"
-              className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[2px] text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--bg-elevated)] hover:text-[var(--ink-primary)] focus-visible:outline-2 focus-visible:outline-[var(--border-focus)]"
-            >
-              <X size={12} strokeWidth={2} aria-hidden="true" />
-            </button>
-          </div>
-
-          <p className="mt-1 text-[12.5px] leading-[1.4] text-[var(--ink-primary)]">
-            {activeBubble.text}
-          </p>
-
-          {activeBubble.action ? (
-            <div className="mt-2 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleBubbleAction}
-                className="inline-flex h-6 items-center rounded-[3px] bg-[var(--accent-lamp)] px-2 text-[11.5px] font-semibold whitespace-nowrap text-[var(--ink-on-lamp)] transition-colors duration-100 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
-              >
-                {activeBubble.action.label}
-              </button>
+          <div
+            key={activeBubble.id}
+            role="status"
+            aria-live="polite"
+            tabIndex={0}
+            onMouseEnter={() => setBubbleHovered(true)}
+            onMouseLeave={() => setBubbleHovered(false)}
+            onFocus={() => setBubbleFocused(true)}
+            onBlur={() => setBubbleFocused(false)}
+            onKeyDown={handleBubbleKeyDown}
+            className="mochi-pixel-bubble focus-visible:outline-2 focus-visible:outline-[var(--border-focus)]"
+          >
+            <div className="flex items-start justify-between gap-2">
+              {activeBubble.kicker ? (
+                <span className="font-pixel text-[10px] leading-[1.2] tracking-[0.04em] text-[var(--accent-lamp)]">
+                  {activeBubble.kicker}
+                </span>
+              ) : (
+                <span aria-hidden="true" />
+              )}
               <button
                 type="button"
                 onClick={dismissActiveBubble}
-                className="inline-flex h-6 items-center px-1 text-[11.5px] font-medium text-[var(--ink-muted)] transition-colors duration-100 hover:text-[var(--ink-primary)]"
+                aria-label="Dismiss message"
+                className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[2px] text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--bg-elevated)] hover:text-[var(--ink-primary)] focus-visible:outline-2 focus-visible:outline-[var(--border-focus)]"
               >
-                Later
+                <X size={12} strokeWidth={2} aria-hidden="true" />
               </button>
             </div>
-          ) : null}
+
+            <p className="mt-1 text-[12.5px] leading-[1.4] text-[var(--ink-primary)]">
+              {activeBubble.text}
+            </p>
+
+            {activeBubble.action ? (
+              <div className="mt-2 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleBubbleAction}
+                  className="inline-flex h-6 items-center rounded-[3px] bg-[var(--accent-lamp)] px-2 text-[11.5px] font-semibold whitespace-nowrap text-[var(--ink-on-lamp)] transition-colors duration-100 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
+                >
+                  {activeBubble.action.label}
+                </button>
+                <button
+                  type="button"
+                  onClick={dismissActiveBubble}
+                  className="inline-flex h-6 items-center px-1 text-[11.5px] font-medium text-[var(--ink-muted)] transition-colors duration-100 hover:text-[var(--ink-primary)]"
+                >
+                  Later
+                </button>
+              </div>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -2073,8 +2107,10 @@ export function MochiPetHost() {
           className="pointer-events-none absolute bottom-0 left-1/2"
           style={{
             width: `${Math.round(metrics.mochiCssPx * 0.62)}px`,
-            height: '3px',
+            height: '2px',
             backgroundColor: 'rgba(0, 0, 0, 0.72)',
+            boxShadow:
+              '-1px 0 0 rgba(0, 0, 0, 0.32), 1px 0 0 rgba(0, 0, 0, 0.32)',
             transform: 'translate3d(-50%, 0, 0)',
           }}
         />
@@ -2097,7 +2133,6 @@ export function MochiPetHost() {
           <button
             type="button"
             onClick={handleNudgeClick}
-            title={activeNudge.tooltip}
             aria-label={activeNudge.tooltip}
             className="pointer-events-auto absolute -top-5 left-1/2 h-9 w-9 -translate-x-1/2 cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-[var(--border-focus)]"
           />
@@ -2127,7 +2162,6 @@ export function MochiPetHost() {
             role="button"
             tabIndex={0}
             aria-label="Mochi desk companion"
-            title={hitBoxTitle}
             data-mochi-hitbox="true"
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}

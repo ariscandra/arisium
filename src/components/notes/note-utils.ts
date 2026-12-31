@@ -1,6 +1,7 @@
 import { db } from '@/lib/db/dexie';
 import { mutateLocal } from '@/lib/db/mutations';
 import { countWords } from '@/lib/import/sanitize';
+import { cleanPlainText } from '@/lib/text/clean-markdown';
 import type { Note, NoteKind } from '@/lib/types';
 
 export const NOTE_KIND_OPTIONS: ReadonlyArray<{ id: NoteKind; label: string }> = [
@@ -19,7 +20,9 @@ export function extractNoteExcerpt(
   title?: string,
   maxChars = 160,
 ): string {
-  const normalizedTitle = (title ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const normalizedTitle = cleanPlainText(title ?? '')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
   let source = markdown;
 
   if (normalizedTitle) {
@@ -28,7 +31,9 @@ export function extractNoteExcerpt(
     if (firstIdx !== -1) {
       const headingMatch = lines[firstIdx].trim().match(/^#{1,6}\s+(.+?)\s*#*$/);
       if (headingMatch) {
-        const headingText = headingMatch[1].replace(/\s+/g, ' ').trim().toLowerCase();
+        const headingText = cleanPlainText(headingMatch[1])
+          .replace(/\s+/g, ' ')
+          .toLowerCase();
         if (headingText === normalizedTitle) {
           source = lines.slice(firstIdx + 1).join('\n');
         }
@@ -36,16 +41,21 @@ export function extractNoteExcerpt(
     }
   }
 
-  const stripped = source
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/^>\s?/gm, '')
-    .replace(/^\s*[-*+]\s+\[[ xX]\]\s+/gm, '')
-    .replace(/^\s*[-*+]\s+/gm, '')
-    .replace(/^\s*\d+\.\s+/gm, '')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/[*_~`]+/g, '')
-    .replace(/\|/g, ' ')
+  const stripped = cleanPlainText(
+    source
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/^#{1,6}\s+/gm, '')
+      .replace(/^>\s?/gm, '')
+      .replace(/^\s*[-*+]\s+\[[ xX]\]\s+/gm, '')
+      .replace(/^\s*[-*+]\s+/gm, '')
+      .replace(/^\s*\d+\.\s+/gm, '')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/(?<!\\)[*_~`]+/g, '')
+      .replace(/\|/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim(),
+  )
+    .replace(/\\([&*_[\]!])/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
 

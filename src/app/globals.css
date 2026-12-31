@@ -12,6 +12,7 @@
   --bg-glass: rgba(11, 11, 15, 0.84);
   --bg-glass-bar: rgba(6, 6, 9, 0.86);
   --bg-glass-elevated: rgba(18, 18, 24, 0.92);
+  --bg-modal-scrim: rgba(0, 0, 0, 0.76);
   --glass-blur: blur(14px) saturate(118%);
   --glass-blur-heavy: blur(20px) saturate(122%);
 
@@ -79,7 +80,7 @@
   --px: 2px;
   --utility-height: 44px;
   --ledge-height: 48px;
-  --mochi-ground-y: var(--ledge-height);
+  --mochi-ground-y: calc(var(--ledge-height) - 3px);
   --bottom-safe-area: 112px;
 
   /* ── 10. Z-Index Stacking Contract ── */
@@ -99,7 +100,7 @@
   /* ── 11. Motion Easing Vocabulary ── */
   --ease-glide: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-out-snappy: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-settle: cubic-bezier(0.35, 0, 0, 1);
+  --ease-settle: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-in-out-move: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }
@@ -439,12 +440,27 @@ body {
     0 20px 48px rgba(0, 0, 0, 0.78);
 }
 
-/* ── Stepped Pixel Speech Bubble Chrome (R6) ── */
-.mochi-pixel-bubble {
-  --u: var(--px);
+/* ── Stepped Pixel Speech Bubble Chrome (R6, R3-3) ── */
+.mochi-pixel-bubble-anchor {
   position: fixed;
   z-index: var(--z-bubble);
   max-width: min(260px, calc(100vw - 32px));
+}
+
+@keyframes mochi-bubble-pop {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.mochi-pixel-bubble {
+  --u: var(--px);
+  position: relative;
   background: #09090D;
   color: var(--ink-primary);
   padding: 8px 10px;
@@ -458,7 +474,7 @@ body {
     calc(var(--u) * -2) 0 0 0 #000000,
     calc(var(--u) * 2) 0 0 0 #000000,
     inset 0 var(--u) 0 0 rgba(242, 184, 102, 0.28);
-  transition: transform 140ms steps(3), opacity 120ms steps(2);
+  animation: mochi-bubble-pop 120ms var(--ease-out-snappy) both;
 }
 
 .mochi-pixel-bubble::after {
@@ -534,23 +550,33 @@ body {
   }
 }
 
-@keyframes room-fade-out {
-  from {
+@keyframes room-glide-out {
+  0% {
     opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
   }
-  to {
+  35% {
+    opacity: 0.92;
+    transform: translate3d(calc(var(--nav-dir, 1) * -6px), -2px, 0) scale(0.988);
+  }
+  100% {
     opacity: 0;
+    transform: translate3d(calc(var(--nav-dir, 1) * -20px), -8px, 0) scale(0.965);
   }
 }
 
-@keyframes room-settle-in {
-  from {
+@keyframes room-glide-in {
+  0% {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translate3d(calc(var(--nav-dir, 1) * 24px), 10px, 0) scale(0.965);
   }
-  to {
+  18% {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(calc(var(--nav-dir, 1) * 12px), 5px, 0) scale(0.982);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
@@ -597,6 +623,41 @@ body {
   image-rendering: pixelated;
 }
 
+.pixel-scenery-layer {
+  /* Stays inside root (z-index: 0) so scenery can never paint above UI or Suspense boundaries */
+  contain: layout style;
+}
+
+.scene-iris-layer {
+  view-transition-name: scene-iris;
+  pointer-events: none;
+  contain: layout style;
+}
+
+.scene-iris-vignette {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 360vmax;
+  height: 360vmax;
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+  transform: translate3d(-50%, -50%, 0) scale(1.32);
+  background: radial-gradient(
+    circle at center,
+    rgba(0, 0, 0, 0) 0%,
+    rgba(0, 0, 0, 0) 24%,
+    rgba(0, 0, 0, 0.08) 32%,
+    rgba(0, 0, 0, 0.28) 40%,
+    rgba(0, 0, 0, 0.58) 48%,
+    rgba(0, 0, 0, 0.84) 56%,
+    rgba(0, 0, 0, 0.96) 64%,
+    #000000 74%,
+    #000000 100%
+  );
+}
+
 .top-utility-strip {
   view-transition-name: top-utility-strip;
 }
@@ -617,20 +678,60 @@ body {
   pointer-events: none;
 }
 
-/* React 19.3 <ViewTransition> room crossfade (60ms exit / 150ms snappy enter) */
-::view-transition-old(.room-exit),
-::view-transition-old(room-canvas) {
-  animation: room-fade-out 60ms ease-out both;
+/* Explicit ViewTransition stacking order (R3-2: root+scenery strictly at 0, room UI 9..10, DeskLedge below Mochi) */
+::view-transition-group(root) {
+  z-index: 0;
+  animation: none;
 }
 
-::view-transition-new(.room-enter),
-::view-transition-new(room-canvas) {
-  animation: room-settle-in 150ms var(--ease-out-snappy) both;
+::view-transition-old(root) {
+  display: none;
+}
+
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-group(.room-exit) {
+  z-index: 9;
+  animation: none;
+  overflow: visible;
+}
+
+::view-transition-group(.room-enter),
+::view-transition-group(room-canvas) {
+  z-index: 10;
+  animation: none;
+  overflow: visible;
+}
+
+::view-transition-group(scene-iris) {
+  z-index: 15;
+  animation: none;
+  pointer-events: none;
+}
+
+::view-transition-old(scene-iris) {
+  display: none;
+}
+
+::view-transition-new(scene-iris) {
+  animation: none;
+  mix-blend-mode: normal;
+  pointer-events: none;
+}
+
+::view-transition-group(top-utility-strip) {
+  z-index: 20;
+  animation: none;
+  overflow: visible;
 }
 
 /* Shared cloth-spine book handoff (/library -> /library/[id]) */
 ::view-transition-group(.book-morph) {
-  animation-duration: 260ms;
+  z-index: 30;
+  animation-duration: 280ms;
   animation-timing-function: var(--ease-settle);
   overflow: clip;
 }
@@ -641,18 +742,36 @@ body {
   object-fit: cover;
 }
 
+::view-transition-group(desk-ledge) {
+  z-index: 40;
+  animation: none;
+  overflow: visible;
+}
+
+::view-transition-group(mochi-host) {
+  z-index: 45;
+  animation: none;
+  overflow: visible;
+}
+
+/* Cohesive React 19.3 <ViewTransition> camera zoom + parallax room choreography */
+::view-transition-old(.room-exit),
+::view-transition-old(room-canvas) {
+  animation: room-glide-out 170ms cubic-bezier(0.4, 0, 0.2, 1) both;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(.room-enter),
+::view-transition-new(room-canvas) {
+  animation: room-glide-in 300ms var(--ease-settle) both;
+  mix-blend-mode: normal;
+}
+
 /* Keep persistent DeskLedge, Mochi overlay, and TopUtilityStrip pinned without double-ghosting */
 ::view-transition-old(desk-ledge),
 ::view-transition-old(mochi-host),
 ::view-transition-old(top-utility-strip) {
   display: none;
-}
-
-::view-transition-group(desk-ledge),
-::view-transition-group(mochi-host),
-::view-transition-group(top-utility-strip) {
-  animation: none;
-  overflow: visible;
 }
 
 ::view-transition-new(desk-ledge),
@@ -734,6 +853,7 @@ body {
     --bg-glass: #0B0B0F;
     --bg-glass-bar: #060608;
     --bg-glass-elevated: #191920;
+    --bg-modal-scrim: rgba(0, 0, 0, 0.88);
     --glass-blur: none;
     --glass-blur-heavy: none;
   }

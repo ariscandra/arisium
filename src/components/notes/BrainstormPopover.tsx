@@ -12,6 +12,7 @@ import {
   type BrainstormScope,
 } from '@/lib/mochi/brainstorm';
 import { useToast } from '@/lib/hooks/use-toast';
+import { cleanAiMarkdownOutput } from '@/lib/text/clean-markdown';
 import type { NoteKind } from '@/lib/types';
 
 export interface BrainstormPopoverProps {
@@ -162,12 +163,13 @@ function BrainstormPopoverInner({
         if (done) break;
         accumulated += decoder.decode(value, { stream: true });
         if (accumulated.trim()) {
-          setManualDraft(accumulated);
+          setManualDraft(cleanAiMarkdownOutput(accumulated));
         }
       }
       accumulated += decoder.decode();
-      if (accumulated.trim()) {
-        setManualDraft(accumulated.trim());
+      const cleaned = cleanAiMarkdownOutput(accumulated).trim();
+      if (cleaned) {
+        setManualDraft(cleaned);
       }
     } catch (err) {
       if ((err as { name?: string })?.name !== 'AbortError') {

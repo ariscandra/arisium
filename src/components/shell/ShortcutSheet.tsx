@@ -2,6 +2,7 @@
 
 import { Search, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { ModalPortal } from '@/components/ui/ModalPortal';
 import { formatShortcut, useIsMac } from '@/lib/hooks/use-hotkey';
 
 export interface ShortcutSheetProps {
@@ -106,8 +107,11 @@ function renderKeyBadge(rawKey: string, isMac: boolean) {
 }
 
 export function ShortcutSheet({ open, onOpenChange }: ShortcutSheetProps) {
-  if (!open) return null;
-  return <ShortcutSheetDialog onOpenChange={onOpenChange} />;
+  return (
+    <ModalPortal open={open} pauseScroll={false}>
+      <ShortcutSheetDialog onOpenChange={onOpenChange} />
+    </ModalPortal>
+  );
 }
 
 function ShortcutSheetDialog({
@@ -153,7 +157,7 @@ function ShortcutSheetDialog({
 
   return (
     <div
-      className="fixed inset-0 z-[var(--z-modal)] flex items-start justify-center bg-[rgba(0,0,0,0.72)] pt-[12vh] backdrop-blur-[2px]"
+      className="fixed inset-0 z-[var(--z-modal)] flex items-start justify-center bg-[var(--bg-modal-scrim)] pt-[12vh]"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           onOpenChange(false);

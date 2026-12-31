@@ -295,8 +295,8 @@ export function ToastViewport() {
     placement === 'top-right'
       ? 'top-[56px] right-4'
       : placement === 'bottom-shifted'
-        ? 'bottom-[124px] right-[420px]'
-        : 'bottom-[124px] right-5';
+        ? 'top-[56px] right-4 sm:top-auto sm:bottom-[132px] sm:right-[420px]'
+        : 'top-[56px] right-4 sm:top-auto sm:bottom-[132px] sm:right-5';
 
   return (
     <div

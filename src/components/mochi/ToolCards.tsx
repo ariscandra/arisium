@@ -34,6 +34,7 @@ import {
   formatAntigravityPrompt,
 } from '@/lib/mochi/brainstorm';
 import { workspaceBus } from '@/lib/mochi/events';
+import { cleanAiMarkdownOutput, cleanPlainText } from '@/lib/text/clean-markdown';
 import {
   deskHelperRouteSchema,
   type CraftBrainstormPromptInput,
@@ -89,7 +90,10 @@ export function TidyNoteToolCard({
   const isSettled = state === 'output-available' || Boolean(output);
 
   const summary = Array.isArray(input?.changeSummary)
-    ? input.changeSummary.filter((item): item is string => typeof item === 'string')
+    ? input.changeSummary
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => cleanPlainText(item))
+        .filter(Boolean)
     : [];
 
   const handlePreview = () => {
@@ -105,7 +109,7 @@ export function TidyNoteToolCard({
     workspaceBus.emit('mochi:tidy-preview', {
       targetType: input.targetType,
       targetId: input.targetId,
-      proposedMarkdown: input.proposedMarkdown,
+      proposedMarkdown: cleanAiMarkdownOutput(input.proposedMarkdown),
       changeSummary: summary,
       mode: input.mode,
     });
@@ -225,7 +229,7 @@ function OfferCalendarTaskCardReady({
   const initialDueMs = input?.dueAtIso ? Date.parse(input.dueAtIso) : Number.NaN;
   const hasValidInitialDue = !Number.isNaN(initialDueMs);
 
-  const [title, setTitle] = useState(() => input?.title ?? '');
+  const [title, setTitle] = useState(() => cleanPlainText(input?.title ?? ''));
   const [dueDate, setDueDate] = useState(() =>
     hasValidInitialDue ? toLocalDateInputValue(initialDueMs) : '',
   );
@@ -243,7 +247,7 @@ function OfferCalendarTaskCardReady({
   const [submitting, setSubmitting] = useState(false);
 
   const handleConfirm = async () => {
-    const cleanTitle = title.trim();
+    const cleanTitle = cleanPlainText(title);
     if (!cleanTitle) {
       setValidationError('Enter a task title.');
       return;
@@ -271,10 +275,13 @@ function OfferCalendarTaskCardReady({
       const cleanTags = Array.isArray(input?.tags)
         ? input.tags
             .filter((tag): tag is string => typeof tag === 'string')
-            .map((tag) => tag.trim().slice(0, 32))
+            .map((tag) => cleanPlainText(tag).slice(0, 32))
             .filter(Boolean)
             .slice(0, 5)
         : [];
+      const cleanDescription = input?.description
+        ? cleanPlainText(input.description).slice(0, 5000) || null
+        : null;
 
       const savedTask = await mutateLocal(
         'tasks',
@@ -282,7 +289,7 @@ function OfferCalendarTaskCardReady({
         (_prev, now): Task => ({
           id: taskId,
           title: cleanTitle.slice(0, 300),
-          description: input?.description?.trim().slice(0, 5000) || null,
+          description: cleanDescription,
           columnId: columnId as TaskColumnId,
           sortOrder: maxSort + SORT_ORDER_GAP,
           priority: input?.priority ?? 'medium',
@@ -538,11 +545,19 @@ export function BrainstormPromptToolCard({
   const isStreaming = state === 'input-streaming';
   const [editedPrompt, setEditedPrompt] = useState<string | null>(null);
 
-  const promptText = editedPrompt ?? input?.readyToPastePrompt ?? '';
+  const cleanedInitialPrompt = input?.readyToPastePrompt
+    ? cleanAiMarkdownOutput(input.readyToPastePrompt)
+    : '';
+  const promptText = editedPrompt ?? cleanedInitialPrompt;
+  const cleanedPromptTitle = input?.promptTitle
+    ? cleanPlainText(input.promptTitle)
+    : '';
+  const cleanedTopic = input?.topic ? cleanPlainText(input.topic) : '';
   const followUps = Array.isArray(input?.suggestedFollowUps)
-    ? input.suggestedFollowUps.filter(
-        (item): item is string => typeof item === 'string' && item.trim().length > 0,
-      )
+    ? input.suggestedFollowUps
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => cleanPlainText(item))
+        .filter((item) => item.length > 0)
     : [];
   const goalLabel = input?.goal ? GOAL_BADGE_LABELS[input.goal] : 'Deep dive';
 
@@ -599,7 +614,7 @@ export function BrainstormPromptToolCard({
   const handleCopyAntigravity = async () => {
     if (!promptText.trim()) return;
     const wrapped = formatAntigravityPrompt(promptText, {
-      title: activeNoteMeta?.title ?? input?.topic,
+      title: activeNoteMeta?.title ?? (cleanedTopic || undefined),
       kind: activeNoteMeta?.kind,
       tags: activeNoteMeta?.tags,
     });
@@ -631,12 +646,12 @@ export function BrainstormPromptToolCard({
               aria-hidden="true"
             />
             <span className="truncate">
-              {input?.promptTitle || 'Brainstorm prompt'}
+              {cleanedPromptTitle || 'Brainstorm prompt'}
             </span>
           </div>
-          {input?.topic ? (
+          {cleanedTopic ? (
             <p className="mt-0.5 truncate text-[11.5px] text-[var(--ink-muted)]">
-              {input.topic}
+              {cleanedTopic}
             </p>
           ) : null}
         </div>
@@ -761,7 +776,7 @@ export function DeskHelperChip({
         onClick={handleClick}
         className="inline-flex h-7 items-center gap-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-inset)] px-2.5 text-[12px] font-medium text-[var(--ink-primary)] transition-[background-color,border-color,transform] duration-[120ms] hover:border-[var(--border-warm)] hover:bg-[var(--bg-surface)] active:scale-[0.97]"
       >
-        <span>{input.label}</span>
+        <span>{cleanPlainText(input.label)}</span>
         <Icon
           size={13}
           strokeWidth={1.75}

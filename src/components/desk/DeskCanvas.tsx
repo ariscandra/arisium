@@ -16,6 +16,7 @@ import {
 } from '@dnd-kit/sortable';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
+  ArrowUpRight,
   Fish,
   MessageSquare,
   Plus,
@@ -156,6 +157,11 @@ export function DeskCanvas() {
 
   const playedTodayCount = useMemo(
     () => gamePins.filter((pin) => pin.playedDate === todayIso).length,
+    [gamePins, todayIso],
+  );
+
+  const nextUnplayedGame = useMemo(
+    () => gamePins.find((pin) => pin.playedDate !== todayIso) ?? null,
     [gamePins, todayIso],
   );
 
@@ -491,7 +497,7 @@ export function DeskCanvas() {
 
         {/* Section A: DAILY GAMES (Cartridges) */}
         <section aria-labelledby="daily-games-heading" className="space-y-3">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-baseline gap-2.5">
               <h2
                 id="daily-games-heading"
@@ -511,16 +517,36 @@ export function DeskCanvas() {
             </div>
 
             <TooltipGroup>
-              <AppTooltip content="Add daily game">
-                <button
-                  type="button"
-                  aria-label="Add daily game"
-                  onClick={() => openAddForm('dle')}
-                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
-                >
-                  <Plus size={14} strokeWidth={2} aria-hidden="true" />
-                </button>
-              </AppTooltip>
+              <div className="flex items-center gap-1.5">
+                {nextUnplayedGame ? (
+                  <AppTooltip content={`Open ${nextUnplayedGame.title}`}>
+                    <button
+                      type="button"
+                      aria-label={`Open next daily: ${nextUnplayedGame.title}`}
+                      onClick={() => handleOpenPin(nextUnplayedGame)}
+                      className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] active:scale-[0.97]"
+                    >
+                      <span>Open next</span>
+                      <ArrowUpRight
+                        size={12}
+                        strokeWidth={1.85}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </AppTooltip>
+                ) : null}
+
+                <AppTooltip content="Add daily game">
+                  <button
+                    type="button"
+                    aria-label="Add daily game"
+                    onClick={() => openAddForm('dle')}
+                    className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors duration-150 hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] active:scale-[0.97]"
+                  >
+                    <Plus size={14} strokeWidth={2} aria-hidden="true" />
+                  </button>
+                </AppTooltip>
+              </div>
             </TooltipGroup>
           </div>
 

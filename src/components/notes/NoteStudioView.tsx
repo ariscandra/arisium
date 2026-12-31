@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -8,6 +8,7 @@ import { Plus, X } from 'lucide-react';
 import { db } from '@/lib/db/dexie';
 import { mutateLocal, restoreLocal, softDeleteLocal } from '@/lib/db/mutations';
 import { countWords } from '@/lib/import/sanitize';
+import { cleanAiMarkdownOutput } from '@/lib/text/clean-markdown';
 import { useHotkey } from '@/lib/hooks/use-hotkey';
 import { useToast } from '@/lib/hooks/use-toast';
 import { workspaceBus } from '@/lib/mochi/events';
@@ -390,6 +391,8 @@ export function NoteEditorSession({
     setTidyText('');
     setTidyError(null);
 
+    let accumulated = '';
+
     try {
       const res = await fetch('/api/ai/tidy-markdown', {
         method: 'POST',
@@ -415,7 +418,6 @@ export function NoteEditorSession({
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
-      let accumulated = '';
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -423,9 +425,13 @@ export function NoteEditorSession({
         setTidyText(accumulated);
       }
       accumulated += decoder.decode();
-      setTidyText(accumulated);
+      setTidyText(cleanAiMarkdownOutput(accumulated));
     } catch (err) {
-      if ((err as { name?: string })?.name !== 'AbortError') {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        if (accumulated) {
+          setTidyText(cleanAiMarkdownOutput(accumulated));
+        }
+      } else {
         setTidyError(
           'Could not reach the tidy service right now. Your original note is untouched.',
         );
@@ -465,7 +471,7 @@ export function NoteEditorSession({
         tidyAbortRef.current?.abort();
         setTidyError(null);
         setTidyStreaming(false);
-        setTidyText(payload.proposedMarkdown);
+        setTidyText(cleanAiMarkdownOutput(payload.proposedMarkdown));
         setTidyOpen(true);
       }
     });
@@ -477,7 +483,7 @@ export function NoteEditorSession({
   }, [noteId, handleStartTidy]);
 
   const handleAcceptTidy = async () => {
-    const nextMd = tidyText.trim();
+    const nextMd = cleanAiMarkdownOutput(tidyText).trim();
     if (!nextMd) return;
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
@@ -623,6 +629,16 @@ export function NoteEditorSession({
   );
 
   const liveWordCount = countWords(content);
+
+  const backlinks = useMemo(() => {
+    const needle = `(/notes/${noteId})`;
+    return allNotes.filter(
+      (other) =>
+        other.id !== noteId &&
+        other.deletedAt === null &&
+        other.contentMarkdown.includes(needle),
+    );
+  }, [allNotes, noteId]);
 
   return (
     <div className="flex h-[calc(100dvh-var(--ledge-height))] w-full overflow-hidden bg-[var(--bg-desk)]">
@@ -780,10 +796,42 @@ export function NoteEditorSession({
             onCreateTask={(selected) => setCreateTaskText(selected)}
             onSlashTidy={() => void handleStartTidy()}
             onSlashBrainstorm={() => setBrainstormOpen(true)}
+            linkableNotes={allNotes}
+            currentNoteId={noteId}
+            onNavigateInternalLink={(href) => {
+              void flushSave().then(() => router.push(href));
+            }}
             onBlur={() => void flushSave()}
             handleRef={editorHandleRef}
             focusTrigger={focusTrigger}
           />
+
+          {backlinks.length > 0 ? (
+            <footer
+              aria-label="Backlinks"
+              className="mx-auto mt-2 w-full max-w-[760px] px-6 pb-8 sm:px-10"
+            >
+              <div className="flex items-center gap-2 overflow-x-auto border-t border-[var(--border-subtle)] pt-3">
+                <span className="shrink-0 text-[11.5px] font-medium whitespace-nowrap text-[var(--ink-muted)]">
+                  Referenced by
+                </span>
+                <div className="flex min-w-0 items-center gap-1.5">
+                  {backlinks.map((ref) => (
+                    <Link
+                      key={ref.id}
+                      href={`/notes/${ref.id}`}
+                      onClick={() => void flushSave()}
+                      className="inline-flex h-6 max-w-[180px] shrink-0 items-center rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:border-[var(--border-warm)] hover:bg-[var(--accent-lamp-soft)] hover:text-[var(--accent-lamp)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)]"
+                    >
+                      <span className="truncate">
+                        {ref.title.trim() || 'Untitled note'}
+                      </span>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            </footer>
+          ) : null}
         </div>
       </div>
 

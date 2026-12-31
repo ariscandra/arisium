@@ -58,6 +58,7 @@ import {
   petReactionInput,
   type MochiUIMessage,
 } from '@/lib/mochi/tools';
+import { decodeTextEntities } from '@/lib/text/clean-markdown';
 import type { MochiThread } from '@/lib/types';
 
 const MAX_STORED_THREAD_MESSAGES = 80;
@@ -208,6 +209,13 @@ function isSafeExternalLink(href: string): boolean {
   }
 }
 
+function cleanChatInlineProse(slice: string): string {
+  return decodeTextEntities(slice, { mode: 'plain' }).replace(
+    /\\([&*_[\]'"!~])/g,
+    '$1',
+  );
+}
+
 /**
  * Pure-React inline Markdown renderer (bold, italic, inline code, safe http/https links).
  * Never uses dangerouslySetInnerHTML or react-markdown.
@@ -222,7 +230,7 @@ function renderInlineNodes(text: string, keyPrefix: string): ReactNode[] {
 
   while ((match = tokenRe.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
+      nodes.push(cleanChatInlineProse(text.slice(lastIndex, match.index)));
     }
 
     const token = match[0];
@@ -241,36 +249,41 @@ function renderInlineNodes(text: string, keyPrefix: string): ReactNode[] {
     } else if (token.startsWith('**') && token.endsWith('**')) {
       nodes.push(
         <strong key={key} className="font-semibold text-[var(--ink-primary)]">
-          {token.slice(2, -2)}
+          {cleanChatInlineProse(token.slice(2, -2))}
         </strong>,
       );
     } else if (token.startsWith('*') && token.endsWith('*')) {
       nodes.push(
         <em key={key} className="italic">
-          {token.slice(1, -1)}
+          {cleanChatInlineProse(token.slice(1, -1))}
         </em>,
       );
-    } else if (match[2] && match[3] && isSafeExternalLink(match[3])) {
-      nodes.push(
-        <a
-          key={key}
-          href={match[3]}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-[var(--accent-lamp)] underline underline-offset-2 transition-colors duration-[120ms] hover:text-[var(--accent-lamp-hover)] [overflow-wrap:anywhere]"
-        >
-          {match[2]}
-        </a>,
-      );
+    } else if (match[2] && match[3]) {
+      const decodedHref = decodeTextEntities(match[3], { mode: 'plain' });
+      if (isSafeExternalLink(decodedHref)) {
+        nodes.push(
+          <a
+            key={key}
+            href={decodedHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[var(--accent-lamp)] underline underline-offset-2 transition-colors duration-[120ms] hover:text-[var(--accent-lamp-hover)] [overflow-wrap:anywhere]"
+          >
+            {cleanChatInlineProse(match[2])}
+          </a>,
+        );
+      } else {
+        nodes.push(cleanChatInlineProse(token));
+      }
     } else {
-      nodes.push(token);
+      nodes.push(cleanChatInlineProse(token));
     }
 
     lastIndex = match.index + token.length;
   }
 
   if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
+    nodes.push(cleanChatInlineProse(text.slice(lastIndex)));
   }
 
   return nodes;
