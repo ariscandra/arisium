@@ -69,6 +69,10 @@ interface ChapterTextMatch {
 const CHAPTER_FILTER_MIN_COUNT = 6;
 const CHAPTER_NUM_QUERY_RE = /^(?:(?:ch(?:apter)?\.?\s*)|#)?0*(\d+)$/i;
 
+const cachedDocById = new Map<string, LibraryItem>();
+const cachedChaptersByDocId = new Map<string, ChapterTocItem[]>();
+const EMPTY_CHAPTERS: ChapterTocItem[] = [];
+
 function markdownToPlainText(markdown: string): string {
   if (!markdown) return '';
   const stripped = markdown
@@ -204,9 +208,17 @@ export function BookIndexView({ documentId }: BookIndexViewProps) {
   const summaryRef = useRef<HTMLParagraphElement>(null);
 
   const doc = useLiveQuery(
-    () => db.documents.get(documentId),
+    async (): Promise<LibraryItem | null> => {
+      const row = await db.documents.get(documentId);
+      if (row) {
+        cachedDocById.set(documentId, row);
+        return row;
+      }
+      cachedDocById.delete(documentId);
+      return null;
+    },
     [documentId],
-    undefined as LibraryItem | undefined,
+    cachedDocById.get(documentId),
   );
 
   // Metadata-only TOC query: never retains chapter markdown bodies in React state
@@ -216,7 +228,7 @@ export function BookIndexView({ documentId }: BookIndexViewProps) {
         .where('documentId')
         .equals(documentId)
         .toArray();
-      return rows
+      const next = rows
         .filter((r) => r.deletedAt === null)
         .sort((a, b) => a.chapterIndex - b.chapterIndex)
         .map((r) => ({
@@ -227,10 +239,14 @@ export function BookIndexView({ documentId }: BookIndexViewProps) {
           scrollOffsetPx: r.scrollOffsetPx,
           createdAt: r.createdAt,
         }));
+      cachedChaptersByDocId.set(documentId, next);
+      return next;
     },
     [documentId],
-    [] as ChapterTocItem[],
+    cachedChaptersByDocId.get(documentId),
   );
+  const chaptersLoaded = chapters !== undefined;
+  const chapterList = chapters ?? EMPTY_CHAPTERS;
 
   const syncState = useBookSyncState(documentId);
   const isAo3 = isEligibleAo3Url(doc?.sourceUrl);
@@ -298,11 +314,11 @@ export function BookIndexView({ documentId }: BookIndexViewProps) {
     [doc?.coverAccent],
   );
 
-  const showChapterControls = chapters.length >= CHAPTER_FILTER_MIN_COUNT;
+  const showChapterControls = chapterList.length >= CHAPTER_FILTER_MIN_COUNT;
   const trimmedChapterQuery = chapterQuery.trim();
   const activeTextSearchKey =
     showChapterControls && searchTextMode && trimmedChapterQuery.length >= 2
-      ? `${documentId}\0${chapters.length}\0${trimmedChapterQuery.toLowerCase()}`
+      ? `${documentId}\0${chapterList.length}\0${trimmedChapterQuery.toLowerCase()}`
       : null;
 
   // On-demand chapter text search: only reads markdown bodies when explicitly enabled with 2+ chars
@@ -337,18 +353,18 @@ export function BookIndexView({ documentId }: BookIndexViewProps) {
 
   const filteredChapters = useMemo(() => {
     if (!showChapterControls || searchTextMode || !trimmedChapterQuery) {
-      return chapters;
+      return chapterList;
     }
     const lower = trimmedChapterQuery.toLowerCase();
     const numMatch = lower.match(CHAPTER_NUM_QUERY_RE);
     const targetChapterNum = numMatch ? Number.parseInt(numMatch[1], 10) : null;
-    return chapters.filter((ch) => {
+    return chapterList.filter((ch) => {
       if (targetChapterNum !== null && ch.chapterIndex + 1 === targetChapterNum) {
         return true;
       }
       return ch.title.toLowerCase().includes(lower);
     });
-  }, [chapters, searchTextMode, showChapterControls, trimmedChapterQuery]);
+  }, [chapterList, searchTextMode, showChapterControls, trimmedChapterQuery]);
 
   const isSearchingText =
     activeTextSearchKey !== null && textSearchState?.key !== activeTextSearchKey;
@@ -412,11 +428,11 @@ export function BookIndexView({ documentId }: BookIndexViewProps) {
     );
   }
 
-  const totalChapters = Math.max(1, chapters.length || doc.chapterCount || 1);
+  const totalChapters = Math.max(1, chapterList.length || doc.chapterCount || 1);
   const currentChapterNum = Math.min(totalChapters, doc.currentChapterIndex + 1);
   const pct = Math.round(Math.max(0, Math.min(1, doc.scrollProgress)) * 100);
   const hasReadingProgress =
-    doc.scrollProgress > 0 || chapters.some((ch) => ch.scrollOffsetPx > 0);
+    doc.scrollProgress > 0 || chapterList.some((ch) => ch.scrollOffsetPx > 0);
   const ribbonActive =
     doc.isBookmarked || (hasReadingProgress && doc.scrollProgress < 1);
   const sourceHost = getShortHost(doc.sourceUrl);
@@ -758,7 +774,7 @@ export function BookIndexView({ documentId }: BookIndexViewProps) {
               CHAPTERS
             </h2>
             <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
-              {chapters.length || doc.chapterCount}
+              {chapterList.length || doc.chapterCount}
             </span>
           </div>
 
@@ -774,7 +790,7 @@ export function BookIndexView({ documentId }: BookIndexViewProps) {
                     ? 'Searching...'
                     : `${totalTextMatchCount} ${totalTextMatchCount === 1 ? 'match' : 'matches'} in ${activeTextMatches?.length ?? 0} ${(activeTextMatches?.length ?? 0) === 1 ? 'chapter' : 'chapters'}`
                 : trimmedChapterQuery
-                  ? `${filteredChapters.length} of ${chapters.length} chapters`
+                  ? `${filteredChapters.length} of ${chapterList.length} chapters`
                   : null}
             </span>
           ) : null}
@@ -841,7 +857,9 @@ export function BookIndexView({ documentId }: BookIndexViewProps) {
             </div>
           ) : null}
 
-          {chapters.length === 0 ? (
+          {!chaptersLoaded ? (
+            <div className="min-h-[120px]" aria-hidden="true" />
+          ) : chapterList.length === 0 ? (
             <div className="px-4 py-8 text-center text-[13px] text-[var(--ink-muted)]">
               No chapters stored locally yet.
             </div>

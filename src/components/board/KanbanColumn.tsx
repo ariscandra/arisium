@@ -28,6 +28,7 @@ export interface KanbanColumnProps {
   columnId: TaskColumnId;
   label: string;
   tasks: Task[];
+  isLoaded?: boolean;
   isDropTarget: boolean;
   isBoardDragging?: boolean;
   isQuickAddOpen: boolean;
@@ -52,6 +53,7 @@ export function KanbanColumn({
   columnId,
   label,
   tasks,
+  isLoaded = true,
   isDropTarget,
   isBoardDragging = false,
   isQuickAddOpen,
@@ -184,9 +186,11 @@ export function KanbanColumn({
             <h2 className="font-pixel text-[10px] leading-[1.2] font-normal tracking-[0.06em] text-[var(--ink-muted)] uppercase">
               {label}
             </h2>
-            <span className="tnum rounded-[4px] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] leading-[1.15] font-medium text-[var(--ink-secondary)]">
-              {tasks.length}
-            </span>
+            {isLoaded ? (
+              <span className="tnum rounded-[4px] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] leading-[1.15] font-medium text-[var(--ink-secondary)]">
+                {tasks.length}
+              </span>
+            ) : null}
           </div>
 
           <TooltipGroup>
@@ -247,7 +251,7 @@ export function KanbanColumn({
             </RevealGrid>
           </SortableContext>
 
-          {tasks.length === 0 && !isQuickAddOpen ? (
+          {isLoaded && tasks.length === 0 && !isQuickAddOpen ? (
             <p className="rounded-[7px] border border-dashed border-[var(--border-subtle)] px-3 py-5 text-center text-[13px] text-[var(--ink-muted)]">
               No tasks in this column.
             </p>

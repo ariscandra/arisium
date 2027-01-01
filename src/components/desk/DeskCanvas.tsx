@@ -24,7 +24,6 @@ import {
   Settings,
   Upload,
 } from 'lucide-react';
-import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CartridgeCard } from '@/components/desk/CartridgeCard';
@@ -74,12 +73,15 @@ const FILTER_OPTIONS: Array<{ id: DeskFilter; label: string }> = [
   { id: 'daily', label: 'Daily' },
 ];
 
+let cachedDeskPins: PinnedSite[] | undefined;
+const EMPTY_PINS: PinnedSite[] = [];
+
 export function DeskCanvas() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const isMac = useIsMac();
   const { toast, undoToast } = useToast();
-  const { openCommandPalette } = useWorkspaceOverlays();
+  const { openCommandPalette, openImporter } = useWorkspaceOverlays();
 
   const [todayIso, setTodayIso] = useState(() => todayLocalIso());
   const [deskFilter, setDeskFilter] = useState<DeskFilter>('all');
@@ -124,23 +126,29 @@ export function DeskCanvas() {
   }, [pinParamOpen, router]);
 
   const allPins = useLiveQuery(
-    () =>
-      db.pins
+    async () => {
+      const rows = await db.pins
         .orderBy('sortOrder')
         .filter((pin) => pin.deletedAt === null)
-        .toArray(),
+        .toArray();
+      cachedDeskPins = rows;
+      return rows;
+    },
     [],
-    [],
+    cachedDeskPins,
   );
 
+  const pinsLoaded = allPins !== undefined;
+  const pins = allPins ?? EMPTY_PINS;
+
   const gamePins = useMemo(
-    () => allPins.filter((pin) => pin.category === 'dle'),
-    [allPins],
+    () => pins.filter((pin) => pin.category === 'dle'),
+    [pins],
   );
 
   const deskPins = useMemo(
-    () => allPins.filter((pin) => pin.category !== 'dle'),
-    [allPins],
+    () => pins.filter((pin) => pin.category !== 'dle'),
+    [pins],
   );
 
   const visibleDeskPins = useMemo(() => {
@@ -465,13 +473,14 @@ export function DeskCanvas() {
           <TooltipGroup>
             <div className="flex items-center gap-2">
               <AppTooltip content="Import file to library">
-                <Link
-                  href="/library?import=1"
+                <button
+                  type="button"
                   aria-label="Import file to library"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-glass)] text-[var(--ink-secondary)] transition-colors duration-150 hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
+                  onClick={() => openImporter({ tab: 'file' })}
+                  className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-glass)] text-[var(--ink-secondary)] transition-colors duration-150 hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
                 >
                   <Upload size={15} strokeWidth={1.75} aria-hidden="true" />
-                </Link>
+                </button>
               </AppTooltip>
 
               <AppTooltip content="Pin website" shortcut="N">
@@ -505,7 +514,7 @@ export function DeskCanvas() {
               >
                 DAILY GAMES
               </h2>
-              {gamePins.length > 0 && playedTodayCount === gamePins.length ? (
+              {!pinsLoaded ? null : gamePins.length > 0 && playedTodayCount === gamePins.length ? (
                 <span className="tnum inline-flex items-center rounded-full border border-[var(--state-success)]/40 bg-[var(--state-success-bg)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--state-success)]">
                   All {gamePins.length} cleared today
                 </span>
@@ -550,7 +559,9 @@ export function DeskCanvas() {
             </TooltipGroup>
           </div>
 
-          {gamePins.length === 0 ? (
+          {!pinsLoaded ? (
+            <div className="min-h-[120px]" aria-hidden="true" />
+          ) : gamePins.length === 0 ? (
             <p className="rounded-[10px] border border-dashed border-[var(--border-default)] bg-[var(--bg-inset)] px-4 py-6 text-[13.5px] text-[var(--ink-secondary)]">
               No daily games pinned yet. Add a link to place a cartridge on your desk.
             </p>
@@ -598,9 +609,11 @@ export function DeskCanvas() {
               >
                 ACADEMIC &amp; DAILY DESK
               </h2>
-              <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
-                {visibleDeskPins.length}
-              </span>
+              {pinsLoaded ? (
+                <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
+                  {visibleDeskPins.length}
+                </span>
+              ) : null}
             </div>
 
             <div className="flex items-center gap-2">
@@ -646,7 +659,9 @@ export function DeskCanvas() {
             </div>
           </div>
 
-          {visibleDeskPins.length === 0 ? (
+          {!pinsLoaded ? (
+            <div className="min-h-[120px]" aria-hidden="true" />
+          ) : visibleDeskPins.length === 0 ? (
             <p className="rounded-[10px] border border-dashed border-[var(--border-default)] bg-[var(--bg-inset)] px-4 py-6 text-[13.5px] text-[var(--ink-secondary)]">
               {deskFilter === 'all'
                 ? 'No sites pinned yet. Add an academic portal or daily link to place a folder on your desk.'

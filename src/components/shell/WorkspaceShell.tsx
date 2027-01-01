@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, type ReactNode } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
+import { ImporterModal } from '@/components/library/ImporterModal';
 import { MochiChatDrawer } from '@/components/mochi/MochiChatDrawer';
 import { MochiPetHost } from '@/components/mochi/MochiPetHost';
 import { CommandPalette } from '@/components/shell/CommandPalette';
@@ -32,6 +33,10 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
     setShortcutSheetOpen,
     quickCaptureOpen,
     setQuickCaptureOpen,
+    importerOpen,
+    importerRequest,
+    openImporter,
+    closeImporter,
   } = useWorkspaceOverlays();
 
   const isNotesStudio = isNotesStudioRoute(pathname);
@@ -58,6 +63,20 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  useEffect(() => {
+    return workspaceBus.on('ui:open-importer', ({ tab }) => {
+      openImporter({ tab });
+    });
+  }, [openImporter]);
+
+  useHotkey(
+    'alt+i',
+    () => {
+      openImporter({ tab: 'file' });
+    },
+    { allowInInput: true },
+  );
+
   useHotkey(
     'alt+r',
     () => {
@@ -71,6 +90,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
     () => {
       setShortcutSheetOpen(false);
       setQuickCaptureOpen(false);
+      closeImporter();
       setCommandPaletteOpen(!commandPaletteOpen);
     },
     { allowInInput: true },
@@ -81,6 +101,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
     () => {
       setCommandPaletteOpen(false);
       setQuickCaptureOpen(false);
+      closeImporter();
       setShortcutSheetOpen(!shortcutSheetOpen);
     },
     { allowInInput: false },
@@ -91,6 +112,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
     () => {
       setCommandPaletteOpen(false);
       setQuickCaptureOpen(false);
+      closeImporter();
       setShortcutSheetOpen(!shortcutSheetOpen);
     },
     { allowInInput: true },
@@ -101,6 +123,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
     () => {
       setCommandPaletteOpen(false);
       setShortcutSheetOpen(false);
+      closeImporter();
       setQuickCaptureOpen(!quickCaptureOpen);
     },
     { allowInInput: true },
@@ -167,6 +190,18 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
         open={quickCaptureOpen}
         onOpenChange={setQuickCaptureOpen}
       />
+      {importerOpen ? (
+        <ImporterModal
+          key={importerRequest.nonce}
+          initialTab={importerRequest.tab}
+          initialImported={importerRequest.initialImported}
+          initialFolderPreview={importerRequest.initialFolderPreview}
+          initialPasteText={importerRequest.initialPasteText}
+          initialPasteHtml={importerRequest.initialPasteHtml}
+          onClose={closeImporter}
+          onSaved={closeImporter}
+        />
+      ) : null}
     </div>
   );
 }

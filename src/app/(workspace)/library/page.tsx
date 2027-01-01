@@ -9,6 +9,7 @@ import {
   useState,
   type KeyboardEvent,
 } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Popover } from '@base-ui/react/popover';
@@ -18,6 +19,7 @@ import {
   ChevronDown,
   Grid2x2,
   List,
+  PenLine,
   Plus,
   Search,
   Settings,
@@ -27,12 +29,9 @@ import {
 import { BookCard } from '@/components/library/BookCard';
 import { BookListRow } from '@/components/library/BookListRow';
 import { EditBookPopover } from '@/components/library/EditBookPopover';
-import {
-  ImporterModal,
-  type ImporterTab,
-} from '@/components/library/ImporterModal';
 import { LibraryTagsPopover } from '@/components/library/LibraryTagsPopover';
 import { RoomCanvas } from '@/components/shell/RoomCanvas';
+import { useWorkspaceOverlays } from '@/components/shell/WorkspaceOverlayContext';
 import { AppContextMenu, type ContextMenuEntry } from '@/components/ui/ContextMenu';
 import { GlideHighlightList } from '@/components/ui/GlideHighlightList';
 import { ModalPortal } from '@/components/ui/ModalPortal';
@@ -40,7 +39,12 @@ import { RevealGrid } from '@/components/ui/RevealGrid';
 import { AppTooltip, TooltipGroup } from '@/components/ui/Tooltip';
 import { db } from '@/lib/db/dexie';
 import { mutateLocal, restoreLocal, softDeleteLocal } from '@/lib/db/mutations';
-import { exportBookMarkdown, importFile, type ImportedBook } from '@/lib/import';
+import {
+  classifyFolderFiles,
+  collectFilesFromDropDataTransfer,
+  exportBookMarkdown,
+  importFile,
+} from '@/lib/import';
 import {
   checkBookForUpdatesNow,
   enqueueAutoChecksForLibrary,
@@ -91,11 +95,15 @@ function formatRelativeDate(epoch: number | null): string {
   });
 }
 
+let cachedLibraryDocs: LibraryItem[] | undefined;
+const EMPTY_DOCS: LibraryItem[] = [];
+
 function LibraryShelfContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const isMac = useIsMac();
   const { toast, undoToast } = useToast();
+  const { importerOpen, openImporter } = useWorkspaceOverlays();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const statusButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -103,11 +111,15 @@ function LibraryShelfContent() {
   const allDocs = useLiveQuery(
     async () => {
       const rows = await db.documents.toArray();
-      return rows.filter((row) => row.deletedAt === null);
+      const activeRows = rows.filter((row) => row.deletedAt === null);
+      cachedLibraryDocs = activeRows;
+      return activeRows;
     },
     [],
-    [] as LibraryItem[],
+    cachedLibraryDocs,
   );
+  const docsLoaded = allDocs !== undefined;
+  const docs = allDocs ?? EMPTY_DOCS;
 
   const [query, setQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
@@ -118,13 +130,6 @@ function LibraryShelfContent() {
   const [sortOpen, setSortOpen] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
 
-  const [importerOpen, setImporterOpen] = useState(false);
-  const [importerTab, setImporterTab] = useState<ImporterTab>('file');
-  const [droppedBook, setDroppedBook] = useState<ImportedBook | null>(null);
-  const [pasteSeed, setPasteSeed] = useState<{ html: string; text: string }>({
-    html: '',
-    text: '',
-  });
   const [editingDoc, setEditingDoc] = useState<LibraryItem | null>(null);
   const [dragOverlay, setDragOverlay] = useState(false);
   const [showBackToTop, setShowBackToTop] = useState(false);
@@ -153,25 +158,18 @@ function LibraryShelfContent() {
 
   // Lazy AO3 chapter auto-check once per /library visit when online
   useEffect(() => {
-    if (autoCheckedVisitRef.current || allDocs.length === 0) return;
+    if (autoCheckedVisitRef.current || docs.length === 0) return;
     autoCheckedVisitRef.current = true;
     if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
-      enqueueAutoChecksForLibrary(allDocs);
+      enqueueAutoChecksForLibrary(docs);
     }
-  }, [allDocs]);
+  }, [docs]);
 
-  const openImporter = useCallback((tab: ImporterTab = 'file') => {
-    setDroppedBook(null);
-    setPasteSeed({ html: '', text: '' });
-    setImporterTab(tab);
-    setImporterOpen(true);
-  }, []);
-
-  // Auto-open importer when navigating to /library?import=1
+  // Backwards-compatible ?import=1 trigger opens global importer and cleans URL
   useEffect(() => {
     if (searchParams.get('import') !== '1') return;
     const timer = setTimeout(() => {
-      openImporter('file');
+      openImporter({ tab: 'file' });
       router.replace('/library', { scroll: false });
     }, 0);
     return () => clearTimeout(timer);
@@ -180,8 +178,7 @@ function LibraryShelfContent() {
   // Library keyboard shortcuts
   useHotkey('/', () => searchInputRef.current?.focus());
   useHotkey('mod+f', () => searchInputRef.current?.focus(), { allowInInput: true });
-  useHotkey('i', () => openImporter('file'));
-  useHotkey('alt+i', () => openImporter('file'), { allowInInput: true });
+  useHotkey('i', () => openImporter({ tab: 'file' }), { enabled: !importerOpen });
 
   // Ctrl/Cmd+V anywhere on /library outside inputs opens Paste tab directly
   useEffect(() => {
@@ -192,15 +189,16 @@ function LibraryShelfContent() {
       const text = event.clipboardData?.getData('text/plain') ?? '';
       if (!html && !text) return;
       event.preventDefault();
-      setDroppedBook(null);
-      setPasteSeed({ html, text });
-      setImporterTab('paste');
-      setImporterOpen(true);
+      openImporter({
+        tab: 'paste',
+        initialPasteHtml: html,
+        initialPasteText: text,
+      });
     };
 
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [importerOpen, editingDoc]);
+  }, [importerOpen, editingDoc, openImporter]);
 
   // Full-viewport drag-drop overlay
   useEffect(() => {
@@ -230,13 +228,49 @@ function LibraryShelfContent() {
       e.preventDefault();
       dragDepthRef.current = 0;
       setDragOverlay(false);
-      const file = e.dataTransfer?.files?.[0];
+      const dt = e.dataTransfer;
+      if (!dt) return;
+      const droppedFiles = Array.from(dt.files ?? []);
+      const hasDirectoryEntry = Array.from(dt.items ?? []).some((item) => {
+        const withEntry = item as DataTransferItem & {
+          webkitGetAsEntry?: () => { isDirectory?: boolean } | null;
+        };
+        return Boolean(withEntry.webkitGetAsEntry?.()?.isDirectory);
+      });
+
+      if (hasDirectoryEntry || droppedFiles.length > 1) {
+        void collectFilesFromDropDataTransfer(dt)
+          .then(({ files, rootFolderName }) => {
+            if (files.length === 0) {
+              toast({
+                message: 'No .md or .txt files found in that folder.',
+                tone: 'danger',
+              });
+              return;
+            }
+            const preview = classifyFolderFiles(
+              files,
+              rootFolderName ?? undefined,
+            );
+            openImporter({ tab: 'file', initialFolderPreview: preview });
+          })
+          .catch((err) => {
+            toast({
+              message:
+                err instanceof Error
+                  ? err.message
+                  : 'Could not read that folder.',
+              tone: 'danger',
+            });
+          });
+        return;
+      }
+
+      const file = droppedFiles[0];
       if (!file) return;
       void importFile(file)
         .then((book) => {
-          setDroppedBook(book);
-          setImporterTab('file');
-          setImporterOpen(true);
+          openImporter({ tab: 'file', initialImported: book });
         })
         .catch((err) => {
           toast({
@@ -257,25 +291,25 @@ function LibraryShelfContent() {
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [importerOpen, toast]);
+  }, [importerOpen, openImporter, toast]);
 
   const readingCount = useMemo(
     () =>
-      allDocs.filter((d) => d.scrollProgress > 0 && d.scrollProgress < 1).length,
-    [allDocs],
+      docs.filter((d) => d.scrollProgress > 0 && d.scrollProgress < 1).length,
+    [docs],
   );
   const bookmarkedCount = useMemo(
-    () => allDocs.filter((d) => d.isBookmarked).length,
-    [allDocs],
+    () => docs.filter((d) => d.isBookmarked).length,
+    [docs],
   );
 
   const tagFacets = useMemo(
-    () => computeTagFacets(allDocs, statusFilter, selectedTags),
-    [allDocs, statusFilter, selectedTags],
+    () => computeTagFacets(docs, statusFilter, selectedTags),
+    [docs, statusFilter, selectedTags],
   );
 
   const filteredDocs = useMemo(() => {
-    const matched = filterLibraryDocs(allDocs, {
+    const matched = filterLibraryDocs(docs, {
       statusFilter,
       query,
       selectedTags,
@@ -291,7 +325,7 @@ function LibraryShelfContent() {
       if (sort === 'title') return a.title.localeCompare(b.title);
       return b.wordCount - a.wordCount;
     });
-  }, [allDocs, statusFilter, query, selectedTags, tagMatchMode, sort]);
+  }, [docs, statusFilter, query, selectedTags, tagMatchMode, sort]);
 
   const handleToggleTag = useCallback((tag: string) => {
     setSelectedTags((prev) =>
@@ -365,7 +399,7 @@ function LibraryShelfContent() {
   const statusSegments = useMemo(
     () =>
       [
-        { id: 'all' as const, label: 'All', count: allDocs.length },
+        { id: 'all' as const, label: 'All', count: docs.length },
         { id: 'reading' as const, label: 'Reading', count: readingCount },
         {
           id: 'bookmarked' as const,
@@ -373,7 +407,7 @@ function LibraryShelfContent() {
           count: bookmarkedCount,
         },
       ] as const,
-    [allDocs.length, readingCount, bookmarkedCount],
+    [docs.length, readingCount, bookmarkedCount],
   );
 
   const handleStatusKeyDown = (
@@ -410,7 +444,7 @@ function LibraryShelfContent() {
         label: 'Import file',
         icon: Upload,
         shortcut: formatShortcut('alt+i', isMac),
-        onSelect: () => openImporter('file'),
+        onSelect: () => openImporter({ tab: 'file' }),
       },
       {
         kind: 'item',
@@ -449,25 +483,37 @@ function LibraryShelfContent() {
       className="min-h-[calc(100dvh-160px)]"
     >
       <div className="view-canvas mx-auto w-full max-w-[1000px] space-y-5">
-        {/* Row 1: Header + Search + Import (uniform h-8 controls) */}
+        {/* Row 1: Header + Search + Fic studio + Import (uniform h-8 controls) */}
         <header className="flex flex-wrap items-center justify-between gap-2.5 sm:flex-nowrap">
           <div className="flex items-baseline gap-3">
             <h1 className="font-pixel text-[20px] leading-[1.2] font-normal tracking-[0.02em] text-[var(--ink-primary)]">
               Reading library
             </h1>
-            <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
-              {allDocs.length}
-            </span>
+            {docsLoaded ? (
+              <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
+                {docs.length}
+              </span>
+            ) : null}
           </div>
 
-          <button
-            type="button"
-            onClick={() => openImporter('file')}
-            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[7px] bg-[var(--accent-lamp)] px-3 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97] sm:order-3"
-          >
-            <Plus size={14} strokeWidth={2.2} aria-hidden="true" />
-            <span>Import</span>
-          </button>
+          <div className="flex items-center gap-2 sm:order-3">
+            <Link
+              href="/library/studio"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[13px] font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:border-[var(--border-warm)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
+            >
+              <PenLine size={14} strokeWidth={1.75} aria-hidden="true" />
+              <span>Fic studio</span>
+            </Link>
+
+            <button
+              type="button"
+              onClick={() => openImporter({ tab: 'file' })}
+              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-[7px] bg-[var(--accent-lamp)] px-3 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
+            >
+              <Plus size={14} strokeWidth={2.2} aria-hidden="true" />
+              <span>Import</span>
+            </button>
+          </div>
 
           <div className="relative w-full sm:order-2 sm:ml-auto sm:w-[196px] lg:w-[232px]">
             <Search
@@ -541,9 +587,11 @@ function LibraryShelfContent() {
                       }`}
                     >
                       <span>{segment.label}</span>
-                      <span className="font-mono text-[11px] opacity-75 max-[380px]:hidden">
-                        {segment.count}
-                      </span>
+                      {docsLoaded ? (
+                        <span className="font-mono text-[11px] opacity-75 max-[380px]:hidden">
+                          {segment.count}
+                        </span>
+                      ) : null}
                     </button>
                   );
                 })}
@@ -720,8 +768,8 @@ function LibraryShelfContent() {
 
               <div className="ml-auto flex items-center gap-3">
                 <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
-                  {filteredDocs.length} of {allDocs.length}{' '}
-                  {allDocs.length === 1 ? 'book' : 'books'}
+                  {filteredDocs.length} of {docs.length}{' '}
+                  {docs.length === 1 ? 'book' : 'books'}
                 </span>
                 <button
                   type="button"
@@ -735,8 +783,10 @@ function LibraryShelfContent() {
           ) : null}
         </div>
 
-        {/* Empty shelf state */}
-        {allDocs.length === 0 ? (
+        {/* Shelf body (quiet canvas on cold load before Dexie resolves) */}
+        {!docsLoaded ? (
+          <div className="min-h-[40vh]" aria-hidden="true" />
+        ) : docs.length === 0 ? (
           <div className="flex flex-col items-center justify-center rounded-[10px] border border-dashed border-[var(--border-default)] bg-[var(--bg-inset)] px-6 py-16 text-center">
             <p className="max-w-[420px] text-[14.5px] leading-[1.55] text-[var(--ink-secondary)]">
               No books on the shelf. Drop an .epub, .docx, .html, or .md file, or paste text.
@@ -744,14 +794,14 @@ function LibraryShelfContent() {
             <div className="mt-4 flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => openImporter('file')}
+                onClick={() => openImporter({ tab: 'file' })}
                 className="h-8 cursor-pointer rounded-md bg-[var(--accent-lamp)] px-3.5 text-[13px] font-semibold text-[var(--ink-on-lamp)] transition-colors duration-150 hover:bg-[var(--accent-lamp-hover)] active:scale-[0.97]"
               >
                 Import file
               </button>
               <button
                 type="button"
-                onClick={() => openImporter('paste')}
+                onClick={() => openImporter({ tab: 'paste' })}
                 className="h-8 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 text-[13px] font-medium text-[var(--ink-secondary)] transition-colors duration-150 hover:text-[var(--ink-primary)] active:scale-[0.97]"
               >
                 Paste text
@@ -844,17 +894,6 @@ function LibraryShelfContent() {
             </div>
           </div>
         </ModalPortal>
-
-        {importerOpen ? (
-          <ImporterModal
-            initialTab={importerTab}
-            initialImported={droppedBook}
-            initialPasteHtml={pasteSeed.html}
-            initialPasteText={pasteSeed.text}
-            onClose={() => setImporterOpen(false)}
-            onSaved={() => setImporterOpen(false)}
-          />
-        ) : null}
 
         {editingDoc ? (
           <EditBookPopover

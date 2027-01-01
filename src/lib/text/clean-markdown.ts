@@ -394,3 +394,120 @@ export function cleanPlainText(raw: string): string {
     .replace(/[ \t]{2,}/g, ' ')
     .trim();
 }
+
+const LIST_ITEM_LINE_RE = /^[ \t]*(?:[-+*]|\d+[.)])[ \t]+/;
+const BLOCKQUOTE_LINE_RE = /^[ \t]*>/;
+const PROSE_INDENT_RE = /^(?: {4,}|\t|\u3000)[ \t\u3000]*/;
+const STANDALONE_ASTERISK_BREAK_RE = /^[ \t]*(?:\\?\*[ \t]*){3,}$/;
+
+function normalizeProseLineStructure(prose: string, atLineStart: boolean): string {
+  const lines = prose.split('\n');
+  let inList = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const canModifyLineStart = i > 0 || atLineStart;
+    if (!canModifyLineStart) continue;
+
+    const rawLine = lines[i];
+    const hasCr = rawLine.endsWith('\r');
+    const line = hasCr ? rawLine.slice(0, -1) : rawLine;
+    const trimmed = line.trim();
+
+    if (trimmed === '') {
+      inList = false;
+      continue;
+    }
+
+    if (STANDALONE_ASTERISK_BREAK_RE.test(line)) {
+      lines[i] = hasCr ? '---\r' : '---';
+      inList = false;
+      continue;
+    }
+
+    if (LIST_ITEM_LINE_RE.test(line)) {
+      inList = true;
+      continue;
+    }
+
+    if (BLOCKQUOTE_LINE_RE.test(line)) {
+      inList = false;
+      continue;
+    }
+
+    if (!inList && PROSE_INDENT_RE.test(line)) {
+      const stripped = line.replace(/^[ \t\u3000]+/, '');
+      lines[i] = hasCr ? `${stripped}\r` : stripped;
+    } else if (!/^[ \t]/.test(line)) {
+      inList = false;
+    }
+  }
+
+  return lines.join('\n');
+}
+
+function repairProseEmphasis(prose: string): string {
+  let out = prose;
+
+  // 1. Unescape paired prose emphasis (\*text\*) produced when Turndown escapes author-typed *italics*.
+  out = out.replace(
+    /(?<!\\)\\\*([^\s*\r\n](?:[^*\r\n]*?[^\s*\r\n])?)\\\*/g,
+    '*$1*',
+  );
+
+  // 2. Move accidental inner edge spaces outside **bold** delimiters.
+  out = out.replace(
+    /(?<![*\\])\*\*(?!\*)([ \t]+)([^\s*\r\n](?:[^*\r\n]*?[^\s*\r\n])?)([ \t]*)\*\*(?!\*)/g,
+    '$1**$2**$3',
+  );
+  out = out.replace(
+    /(?<![*\\])\*\*(?!\*)([^\s*\r\n](?:[^*\r\n]*?[^\s*\r\n])?)([ \t]+)\*\*(?!\*)/g,
+    '**$1**$2',
+  );
+
+  // 3. Move accidental inner edge spaces outside *italic* delimiters (skipping bullet lists & spaced math).
+  out = out.replace(
+    /(?<=[\s(\["\u201C'\u2018\u2014\u2013-]|^)\*([ \t]+)(["\u201C'\u2018][^*\r\n]*?["\u201D'\u2019!?.,])([ \t]+)\*(?!\*)/g,
+    '*$2*$3',
+  );
+  out = out.replace(
+    /(?<![*\\])\*(?!\s|\*)([^\s*\r\n](?:[^*\r\n]*?[^\s*\r\n])?)([ \t]+)\*(?!\*)/g,
+    '*$1*$2',
+  );
+  out = out.replace(
+    /(?<=[\s(\["\u201C'\u2018\u2014\u2013-])\*([ \t]+)([^\s*\r\n](?:[^*\r\n]*?[^\s*\r\n])?)\*(?=[\s.,;:!?)\]"'\u201D\u2019\u2014\u2013-]|$)/g,
+    '*$2*',
+  );
+  out = out.replace(
+    /(?<=[\p{L}\p{N}])\*([ \t]+)([^\s*\r\n](?:[^*\r\n]*?[^\s*\r\n])?)\*(?!\*)/gu,
+    ' *$2*',
+  );
+
+  // 4. Repair CommonMark flanking failures when emphasis sits tightly between punctuation and a letter:
+  //    e.g. `*"Wait!"*he gasped.` -> `*"Wait!"* he gasped.` and `word*"quote"*` -> `word *"quote"*`.
+  out = out.replace(
+    /(?<=[\p{L}\p{N}])(\*{1,3})(?=["\u201C'\u2018(\[\u2014\u2013\u2026])([^*\r\n]+?)\1/gu,
+    ' $1$2$1',
+  );
+  out = out.replace(
+    /(?<![*\\])(\*{1,3})([^\s*\r\n][^*\r\n]*?["\u201D'\u2019!?.,:;\u2014\u2013\u2026)\]])\1(?=[\p{L}\p{N}])/gu,
+    '$1$2$1 ',
+  );
+
+  return out;
+}
+
+/**
+ * Fence- and inline-code-safe book prose normalizer (`R4-2`).
+ * - Strips leading 4+ space / tab / full-width indents on prose paragraphs (outside fenced code & lists)
+ *   so traditional book indentation never turns into Markdown code blocks.
+ * - Normalizes standalone `***` / `* * *` scene-break lines to `---`.
+ * - Repairs common fiction `*italic*` / `**bold**` defects (escaped `\*...*`, inner edge spaces,
+ *   and tight punctuation-to-letter CommonMark flanking collisions).
+ */
+export function normalizeProseMarkdown(markdown: string): string {
+  if (!markdown) return markdown;
+  return mapOutsideMarkdownCodeInternal(markdown, (prose, atLineStart) => {
+    const structured = normalizeProseLineStructure(prose, atLineStart);
+    return repairProseEmphasis(structured);
+  });
+}

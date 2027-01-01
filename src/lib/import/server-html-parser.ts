@@ -6,7 +6,11 @@ import {
   COVER_ACCENTS,
   pickRandomCoverAccent,
 } from '@/lib/library/cover-utils';
-import { cleanPlainText, decodeTextEntities } from '@/lib/text/clean-markdown';
+import {
+  cleanPlainText,
+  decodeTextEntities,
+  normalizeProseMarkdown,
+} from '@/lib/text/clean-markdown';
 
 export interface ServerImportedChapter {
   title: string;
@@ -383,6 +387,113 @@ export function sanitizeServerHtml(dirtyHtml: string): string {
   return $.html();
 }
 
+const EMPHASIS_TAGS = new Set(['EM', 'I']);
+const STRONG_TAGS = new Set(['STRONG', 'B']);
+
+interface MinimalDomNode {
+  nodeType: number;
+  nodeName: string;
+  nodeValue: string | null;
+  textContent: string | null;
+  previousSibling: MinimalDomNode | null;
+  nextSibling: MinimalDomNode | null;
+  flankingWhitespace?: { leading: string; trailing: string };
+}
+
+function findAdjacentSameGroup(
+  node: MinimalDomNode,
+  group: ReadonlySet<string>,
+  direction: 'prev' | 'next',
+): MinimalDomNode | null {
+  let cursor = direction === 'prev' ? node.previousSibling : node.nextSibling;
+  while (cursor) {
+    if (cursor.nodeType === 8) {
+      cursor = direction === 'prev' ? cursor.previousSibling : cursor.nextSibling;
+      continue;
+    }
+    if (cursor.nodeType === 3) {
+      if ((cursor.nodeValue ?? '') === '') {
+        cursor = direction === 'prev' ? cursor.previousSibling : cursor.nextSibling;
+        continue;
+      }
+      return null;
+    }
+    if (cursor.nodeType === 1) {
+      const tag = cursor.nodeName.toUpperCase();
+      if (group.has(tag)) {
+        if ((cursor.textContent ?? '').trim() === '') {
+          cursor = direction === 'prev' ? cursor.previousSibling : cursor.nextSibling;
+          continue;
+        }
+        return cursor;
+      }
+      return null;
+    }
+    return null;
+  }
+  return null;
+}
+
+function formatInlineDelimiter(
+  content: string,
+  node: unknown,
+  delimiter: string,
+  group: ReadonlySet<string>,
+): string {
+  const leadingRaw = content.match(/^[ \t\r\n\u00A0\u3000]+/)?.[0] ?? '';
+  const trailingRaw = content.match(/[ \t\r\n\u00A0\u3000]+$/)?.[0] ?? '';
+  const core = content.slice(leadingRaw.length, content.length - trailingRaw.length);
+  if (!core) return '';
+
+  const leading = leadingRaw.replace(/\u00A0/g, ' ');
+  const trailing = trailingRaw.replace(/\u00A0/g, ' ');
+
+  const domNode = node as MinimalDomNode;
+  const prevSame = findAdjacentSameGroup(domNode, group, 'prev');
+  const nextSame = findAdjacentSameGroup(domNode, group, 'next');
+
+  const selfStartsWithWs = Boolean(
+    leading ||
+      domNode.flankingWhitespace?.leading ||
+      /^[ \t\r\n\u00A0\u3000]/.test(domNode.textContent ?? ''),
+  );
+  const selfEndsWithWs = Boolean(
+    trailing ||
+      domNode.flankingWhitespace?.trailing ||
+      /[ \t\r\n\u00A0\u3000]$/.test(domNode.textContent ?? ''),
+  );
+
+  const prevEndsWithWs = prevSame
+    ? /[ \t\r\n\u00A0\u3000]$/.test(prevSame.textContent ?? '')
+    : false;
+  const nextStartsWithWs = nextSame
+    ? /^[ \t\r\n\u00A0\u3000]/.test(nextSame.textContent ?? '')
+    : false;
+
+  const mergeWithPrev = Boolean(prevSame) && !selfStartsWithWs && !prevEndsWithWs;
+  const mergeWithNext = Boolean(nextSame) && !selfEndsWithWs && !nextStartsWithWs;
+
+  if (core.includes('\n\n')) {
+    const parts = core.split(/(\n{2,})/);
+    const lastNonSepIdx = parts.length - 1;
+    const wrapped = parts
+      .map((part, idx) => {
+        if (/^\n{2,}$/.test(part)) return part;
+        const trimmedPart = part.trim();
+        if (!trimmedPart) return '';
+        const open = idx === 0 && mergeWithPrev ? '' : delimiter;
+        const close = idx === lastNonSepIdx && mergeWithNext ? '' : delimiter;
+        return `${open}${trimmedPart}${close}`;
+      })
+      .join('');
+    return `${leading}${wrapped}${trailing}`;
+  }
+
+  const open = mergeWithPrev ? '' : delimiter;
+  const close = mergeWithNext ? '' : delimiter;
+  return `${leading}${open}${core}${close}${trailing}`;
+}
+
 function createTurndown(): TurndownService {
   const service = new TurndownService({
     headingStyle: 'atx',
@@ -393,6 +504,35 @@ function createTurndown(): TurndownService {
     linkStyle: 'inlined',
   });
   service.use(gfm);
+  service.addRule('proseParagraph', {
+    filter: 'p',
+    replacement(content) {
+      const cleaned = content.replace(/(^|\n)[ \t\u00A0\u3000]+/g, '$1');
+      return `\n\n${cleaned}\n\n`;
+    },
+  });
+  service.addRule('proseEmphasis', {
+    filter: ['em', 'i'],
+    replacement(content, node, options) {
+      return formatInlineDelimiter(
+        content,
+        node,
+        options.emDelimiter ?? '*',
+        EMPHASIS_TAGS,
+      );
+    },
+  });
+  service.addRule('proseStrong', {
+    filter: ['strong', 'b'],
+    replacement(content, node, options) {
+      return formatInlineDelimiter(
+        content,
+        node,
+        options.strongDelimiter ?? '**',
+        STRONG_TAGS,
+      );
+    },
+  });
   service.remove([
     'script',
     'style',
@@ -414,12 +554,14 @@ function serverHtmlToMarkdown(dirtyHtml: string): string {
   try {
     const td = createTurndown();
     const md = td.turndown(safeHtml);
-    return decodeTextEntities(normalizeText(md), { mode: 'markdown' })
+    const decoded = decodeTextEntities(normalizeText(md), { mode: 'markdown' });
+    return normalizeProseMarkdown(decoded)
       .replace(/\n{3,}/g, '\n\n')
       .trim();
   } catch {
     const $ = cheerio.load(safeHtml, null, false);
-    return decodeTextEntities(normalizeText($.text()), { mode: 'markdown' })
+    const fallback = decodeTextEntities(normalizeText($.text()), { mode: 'markdown' });
+    return normalizeProseMarkdown(fallback)
       .replace(/[ \t]+/g, ' ')
       .replace(/\n{3,}/g, '\n\n')
       .trim();

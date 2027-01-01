@@ -1,5 +1,9 @@
-import { db } from '@/lib/db/dexie';
-import { mutateLocal } from '@/lib/db/mutations';
+import { db, type ArisiumDb } from '@/lib/db/dexie';
+import {
+  mutateLocal,
+  mutateLocalBatch,
+  type AnyBatchMutationItem,
+} from '@/lib/db/mutations';
 import { parseHtmlDocument } from '@/lib/import/ao3-html';
 import { importDocxBuffer } from '@/lib/import/docx';
 import { importEpubBuffer } from '@/lib/import/epub';
@@ -12,11 +16,22 @@ import {
 } from '@/lib/import/sanitize';
 import { pickRandomCoverAccent } from '@/lib/library/cover-utils';
 import { isSafeHttpUrl } from '@/lib/sync/schemas';
+import { normalizeProseMarkdown } from '@/lib/text/clean-markdown';
 import type {
   DocumentChapter,
   LibraryItem,
   LibrarySourceType,
 } from '@/lib/types';
+
+export {
+  buildBookFromFolderSelection,
+  classifyFolderFiles,
+  collectFilesFromDropDataTransfer,
+  collectFilesFromFileList,
+  type ClassifiedFolderFile,
+  type FolderFileInput,
+  type FolderImportPreview,
+} from '@/lib/import/folder';
 
 export interface ImportedChapter {
   title: string;
@@ -178,7 +193,7 @@ export function parseMarkdownImport(
 
   const leadingH1 = body.match(/^#\s+([^\n]+)(?:\n|$)/);
   const title = fmTitle || leadingH1?.[1]?.trim() || fallbackTitle;
-  const content = body.trim();
+  const content = normalizeProseMarkdown(body).trim();
 
   return finalizeBook({
     title,
@@ -293,7 +308,7 @@ export function parseTextImport(
   rawText: string,
   fallbackTitle = 'Untitled text',
 ): ImportedBook {
-  const normalized = normalizeText(rawText).trim();
+  const normalized = normalizeProseMarkdown(normalizeText(rawText)).trim();
   const chapters = splitLongTextIntoChapters(normalized);
 
   return finalizeBook({
@@ -311,8 +326,9 @@ export function parsePasteImport(
 ): ImportedBook {
   const hasHtml = html.trim().length > 0 && /<[a-z][\s\S]*>/i.test(html);
   const content = hasHtml
-    ? htmlToMarkdown(html, sanitizer) || normalizeText(plainText).trim()
-    : normalizeText(plainText).trim();
+    ? htmlToMarkdown(html, sanitizer) ||
+      normalizeProseMarkdown(normalizeText(plainText)).trim()
+    : normalizeProseMarkdown(normalizeText(plainText)).trim();
 
   if (!content) {
     throw new Error('Clipboard is empty. Paste text or HTML first.');
@@ -492,6 +508,231 @@ export async function saveImportedBook(
   }
 
   return savedDoc;
+}
+
+export interface UpdateExistingBookResult {
+  doc: LibraryItem;
+  addedCount: number;
+  updatedCount: number;
+  unchangedCount: number;
+}
+
+function normalizeBookTitleForMatch(title: string): string {
+  return title.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export async function findMatchingLibraryBook(
+  title: string,
+  options?: { db?: ArisiumDb },
+): Promise<LibraryItem | null> {
+  const normalizedTarget = normalizeBookTitleForMatch(title);
+  if (!normalizedTarget) return null;
+
+  const targetDb = options?.db ?? db;
+  const docs = await targetDb.documents.toArray();
+  const matches = docs
+    .filter(
+      (doc) =>
+        doc.deletedAt === null &&
+        normalizeBookTitleForMatch(doc.title) === normalizedTarget,
+    )
+    .sort((a, b) => (b.lastReadAt ?? 0) - (a.lastReadAt ?? 0) || b.updatedAt - a.updatedAt);
+
+  return matches[0] ?? null;
+}
+
+/**
+ * Incrementally updates an existing book's chapters in ONE atomic Dexie batch.
+ * Preserves existing chapter IDs, `scrollOffsetPx`, `currentChapterIndex`, `isBookmarked`,
+ * `lastReadAt`, and `coverAccent` (unless explicitly overridden), while proportionally
+ * rescaling `scrollProgress` when new chapters are appended.
+ */
+export async function updateExistingBookChapters(
+  existingDocId: string,
+  incoming: ImportedBook,
+  overrides?: SaveBookOverrides,
+  options?: { db?: ArisiumDb },
+): Promise<UpdateExistingBookResult> {
+  const targetDb = options?.db ?? db;
+  const existingDoc = await targetDb.documents.get(existingDocId);
+  if (!existingDoc || existingDoc.deletedAt !== null) {
+    throw new Error('Could not find that book on your shelf.');
+  }
+
+  const allExistingChapters = await targetDb.documentChapters
+    .where('documentId')
+    .equals(existingDocId)
+    .toArray();
+  const existingChapters = allExistingChapters
+    .filter((ch) => ch.deletedAt === null)
+    .sort((a, b) => a.chapterIndex - b.chapterIndex);
+
+  const incomingChapters = incoming.chapters.map((ch, idx) => ({
+    title: ch.title.trim().slice(0, 300) || `Chapter ${idx + 1}`,
+    contentMarkdown: ch.contentMarkdown,
+    rawSnapshot: ch.rawSnapshot ?? ch.contentMarkdown,
+    wordCount: Math.max(0, Math.round(ch.wordCount)),
+  }));
+
+  if (incomingChapters.length === 0) {
+    throw new Error('No chapters found to update.');
+  }
+
+  let addedCount = 0;
+  let updatedCount = 0;
+  let unchangedCount = 0;
+  let totalWordCount = 0;
+
+  const chapterMutations: AnyBatchMutationItem[] = [];
+  const nextAppendBaseIndex =
+    existingChapters.length > 0
+      ? existingChapters[existingChapters.length - 1].chapterIndex + 1
+      : 0;
+
+  for (let idx = 0; idx < incomingChapters.length; idx += 1) {
+    const incomingCh = incomingChapters[idx];
+    const existingCh = existingChapters[idx];
+
+    if (existingCh) {
+      const hasChanged =
+        existingCh.title !== incomingCh.title ||
+        existingCh.contentMarkdown !== incomingCh.contentMarkdown;
+
+      if (hasChanged) {
+        updatedCount += 1;
+        totalWordCount += incomingCh.wordCount;
+        chapterMutations.push({
+          entity: 'documentChapters',
+          id: existingCh.id,
+          updater: (prev, now): DocumentChapter => {
+            const base = prev ?? existingCh;
+            return {
+              ...base,
+              title: incomingCh.title,
+              contentMarkdown: incomingCh.contentMarkdown,
+              rawSnapshot: incomingCh.rawSnapshot,
+              wordCount: incomingCh.wordCount,
+              scrollOffsetPx: base.scrollOffsetPx,
+              updatedAt: now,
+              deletedAt: null,
+            };
+          },
+        });
+      } else {
+        unchangedCount += 1;
+        totalWordCount += existingCh.wordCount;
+      }
+    } else {
+      addedCount += 1;
+      totalWordCount += incomingCh.wordCount;
+      const newChapterId = crypto.randomUUID();
+      const targetChapterIndex = nextAppendBaseIndex + (idx - existingChapters.length);
+      chapterMutations.push({
+        entity: 'documentChapters',
+        id: newChapterId,
+        updater: (_prev, now): DocumentChapter => ({
+          id: newChapterId,
+          documentId: existingDoc.id,
+          chapterIndex: targetChapterIndex,
+          title: incomingCh.title,
+          contentMarkdown: incomingCh.contentMarkdown,
+          rawSnapshot: incomingCh.rawSnapshot,
+          wordCount: incomingCh.wordCount,
+          scrollOffsetPx: 0,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+        }),
+      });
+    }
+  }
+
+  // Keep word count accurate if existing book had trailing chapters beyond incoming length.
+  for (let idx = incomingChapters.length; idx < existingChapters.length; idx += 1) {
+    totalWordCount += existingChapters[idx].wordCount;
+  }
+
+  const prevCount =
+    existingChapters.length > 0 ? existingChapters.length : existingDoc.chapterCount;
+  const nextCount = Math.max(1, Math.max(existingChapters.length, incomingChapters.length));
+  const nextCurrentChapterIndex = Math.max(
+    0,
+    Math.min(existingDoc.currentChapterIndex, Math.max(0, nextCount - 1)),
+  );
+  const nextScrollProgress =
+    nextCount > prevCount && prevCount > 0
+      ? Math.max(0, Math.min(1, (existingDoc.scrollProgress * prevCount) / nextCount))
+      : Math.max(0, Math.min(1, existingDoc.scrollProgress));
+
+  const nextTitle =
+    (overrides?.title ?? incoming.title).trim().slice(0, 300) || existingDoc.title;
+  const nextAuthor =
+    overrides?.author !== undefined
+      ? overrides.author?.trim() || null
+      : (incoming.author ?? existingDoc.author);
+  const nextTags =
+    overrides?.tags !== undefined
+      ? Array.from(new Set(overrides.tags.map((t) => t.trim()).filter(Boolean))).slice(
+          0,
+          32,
+        )
+      : incoming.tags.length > 0
+        ? Array.from(new Set(incoming.tags.map((t) => t.trim()).filter(Boolean))).slice(
+            0,
+            32,
+          )
+        : existingDoc.tags;
+  const nextSummary =
+    overrides?.summary !== undefined
+      ? overrides.summary?.trim() || null
+      : (incoming.summary?.trim() || existingDoc.summary);
+  const nextCoverAccent = overrides?.coverAccent?.trim()
+    ? overrides.coverAccent.trim()
+    : existingDoc.coverAccent;
+  const nextSourceUrl =
+    overrides?.sourceUrl !== undefined
+      ? overrides.sourceUrl && isSafeHttpUrl(overrides.sourceUrl)
+        ? overrides.sourceUrl.trim()
+        : null
+      : existingDoc.sourceUrl;
+
+  const batchItems: AnyBatchMutationItem[] = [
+    {
+      entity: 'documents',
+      id: existingDoc.id,
+      updater: (prev, now): LibraryItem => {
+        const base = prev ?? existingDoc;
+        return {
+          ...base,
+          title: nextTitle,
+          author: nextAuthor,
+          sourceUrl: nextSourceUrl,
+          summary: nextSummary,
+          tags: nextTags,
+          coverAccent: nextCoverAccent,
+          wordCount: Math.max(0, Math.round(totalWordCount)),
+          chapterCount: nextCount,
+          currentChapterIndex: nextCurrentChapterIndex,
+          scrollProgress: nextScrollProgress,
+          isBookmarked: base.isBookmarked,
+          lastReadAt: base.lastReadAt,
+          updatedAt: now,
+          deletedAt: null,
+        };
+      },
+    },
+    ...chapterMutations,
+  ];
+
+  const saved = await mutateLocalBatch(batchItems, { db: targetDb });
+  const updatedDoc = saved[0] as LibraryItem;
+
+  return {
+    doc: updatedDoc,
+    addedCount,
+    updatedCount,
+    unchangedCount,
+  };
 }
 
 export async function exportBookMarkdown(doc: LibraryItem): Promise<void> {

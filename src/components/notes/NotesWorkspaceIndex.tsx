@@ -40,6 +40,9 @@ import { useHotkey, formatShortcut, useIsMac } from '@/lib/hooks/use-hotkey';
 import { useToast } from '@/lib/hooks/use-toast';
 import type { Note, NoteKind } from '@/lib/types';
 
+let cachedWorkspaceNotes: Note[] | undefined;
+const EMPTY_NOTES: Note[] = [];
+
 export function NotesWorkspaceIndex() {
   const router = useRouter();
   const isMac = useIsMac();
@@ -56,11 +59,14 @@ export function NotesWorkspaceIndex() {
         .reverse()
         .filter((note) => note.deletedAt === null)
         .toArray();
+      cachedWorkspaceNotes = rows;
       return rows;
     },
     [],
-    [] as Note[],
+    cachedWorkspaceNotes,
   );
+  const notesLoaded = notes !== undefined;
+  const noteList = notes ?? EMPTY_NOTES;
 
   const handleCreateNote = useCallback(async () => {
     const created = await createBlankNote();
@@ -215,14 +221,14 @@ export function NotesWorkspaceIndex() {
     },
   ];
 
-  const sortedNotes = [...notes].sort(
+  const sortedNotes = [...noteList].sort(
     (a, b) => Number(b.isPinned) - Number(a.isPinned) || b.updatedAt - a.updatedAt,
   );
 
   return (
     <div className="mx-auto flex h-[calc(100dvh-var(--utility-height)-var(--ledge-height)-48px)] min-h-[520px] w-full max-w-[1040px] overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-desk)]">
       <NotesBinder
-        notes={notes}
+        notes={noteList}
         collapsed={binderCollapsed}
         onCollapse={() => setBinderOverride(true)}
         onCreateNote={() => void handleCreateNote()}
@@ -259,10 +265,12 @@ export function NotesWorkspaceIndex() {
           </div>
 
           <div className="flex items-center gap-3">
-            <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
-              {notes.length} {notes.length === 1 ? 'sheet' : 'sheets'}
-            </span>
-            {binderCollapsed || isNarrow || notes.length === 0 ? (
+            {notesLoaded ? (
+              <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
+                {noteList.length} {noteList.length === 1 ? 'sheet' : 'sheets'}
+              </span>
+            ) : null}
+            {binderCollapsed || isNarrow || (notesLoaded && noteList.length === 0) ? (
               <button
                 type="button"
                 onClick={() => void handleCreateNote()}
@@ -275,7 +283,9 @@ export function NotesWorkspaceIndex() {
           </div>
         </div>
 
-        {sortedNotes.length === 0 ? (
+        {!notesLoaded ? (
+          <div className="min-h-[40vh]" aria-hidden="true" />
+        ) : sortedNotes.length === 0 ? (
           <section className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-6">
             <p className="text-[14.5px] text-[var(--ink-secondary)]">
               No notes yet. Press N or click New note to start a sheet.

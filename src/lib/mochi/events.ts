@@ -195,6 +195,7 @@ export interface WorkspaceEventMap {
     activity: string;
   };
   'ui:activity': { label: string };
+  'ui:open-importer': { tab?: 'file' | 'paste' | 'url' };
   'reader:zen-mode': { active: boolean };
   'desk:dailies-complete': { count: number };
 }

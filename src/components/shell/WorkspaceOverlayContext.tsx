@@ -9,6 +9,26 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import type { FolderImportPreview, ImportedBook } from '@/lib/import';
+
+export type GlobalImporterTab = 'file' | 'paste' | 'url';
+
+export interface ImporterOpenOptions {
+  tab?: GlobalImporterTab;
+  initialImported?: ImportedBook | null;
+  initialFolderPreview?: FolderImportPreview | null;
+  initialPasteText?: string;
+  initialPasteHtml?: string;
+}
+
+export interface ImporterOpenRequest {
+  nonce: number;
+  tab: GlobalImporterTab;
+  initialImported: ImportedBook | null;
+  initialFolderPreview: FolderImportPreview | null;
+  initialPasteText: string;
+  initialPasteHtml: string;
+}
 
 interface WorkspaceOverlayContextValue {
   commandPaletteOpen: boolean;
@@ -20,9 +40,22 @@ interface WorkspaceOverlayContextValue {
   quickCaptureOpen: boolean;
   toggleQuickCapture: () => void;
   setQuickCaptureOpen: (open: boolean) => void;
+  importerOpen: boolean;
+  importerRequest: ImporterOpenRequest;
+  openImporter: (options?: ImporterOpenOptions) => void;
+  closeImporter: () => void;
   isScrollPaused: boolean;
   acquireScrollPause: () => () => void;
 }
+
+const INITIAL_IMPORTER_REQUEST: ImporterOpenRequest = {
+  nonce: 0,
+  tab: 'file',
+  initialImported: null,
+  initialFolderPreview: null,
+  initialPasteText: '',
+  initialPasteHtml: '',
+};
 
 const WorkspaceOverlayContext =
   createContext<WorkspaceOverlayContextValue | null>(null);
@@ -35,24 +68,50 @@ export function WorkspaceOverlayProvider({
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [shortcutSheetOpen, setShortcutSheetOpen] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [importerOpen, setImporterOpen] = useState(false);
+  const [importerRequest, setImporterRequest] = useState<ImporterOpenRequest>(
+    INITIAL_IMPORTER_REQUEST,
+  );
   const [scrollPauseCount, setScrollPauseCount] = useState(0);
 
   const openCommandPalette = useCallback(() => {
     setShortcutSheetOpen(false);
     setQuickCaptureOpen(false);
+    setImporterOpen(false);
     setCommandPaletteOpen(true);
   }, []);
 
   const openShortcutSheet = useCallback(() => {
     setCommandPaletteOpen(false);
     setQuickCaptureOpen(false);
+    setImporterOpen(false);
     setShortcutSheetOpen(true);
   }, []);
 
   const toggleQuickCapture = useCallback(() => {
     setCommandPaletteOpen(false);
     setShortcutSheetOpen(false);
+    setImporterOpen(false);
     setQuickCaptureOpen((prev) => !prev);
+  }, []);
+
+  const openImporter = useCallback((options?: ImporterOpenOptions) => {
+    setCommandPaletteOpen(false);
+    setShortcutSheetOpen(false);
+    setQuickCaptureOpen(false);
+    setImporterRequest((prev) => ({
+      nonce: prev.nonce + 1,
+      tab: options?.tab ?? 'file',
+      initialImported: options?.initialImported ?? null,
+      initialFolderPreview: options?.initialFolderPreview ?? null,
+      initialPasteText: options?.initialPasteText ?? '',
+      initialPasteHtml: options?.initialPasteHtml ?? '',
+    }));
+    setImporterOpen(true);
+  }, []);
+
+  const closeImporter = useCallback(() => {
+    setImporterOpen(false);
   }, []);
 
   const acquireScrollPause = useCallback(() => {
@@ -69,6 +128,7 @@ export function WorkspaceOverlayProvider({
     commandPaletteOpen ||
     shortcutSheetOpen ||
     quickCaptureOpen ||
+    importerOpen ||
     scrollPauseCount > 0;
 
   const value = useMemo(
@@ -82,6 +142,10 @@ export function WorkspaceOverlayProvider({
       quickCaptureOpen,
       toggleQuickCapture,
       setQuickCaptureOpen,
+      importerOpen,
+      importerRequest,
+      openImporter,
+      closeImporter,
       isScrollPaused,
       acquireScrollPause,
     }),
@@ -92,6 +156,10 @@ export function WorkspaceOverlayProvider({
       openShortcutSheet,
       quickCaptureOpen,
       toggleQuickCapture,
+      importerOpen,
+      importerRequest,
+      openImporter,
+      closeImporter,
       isScrollPaused,
       acquireScrollPause,
     ],

@@ -15,6 +15,7 @@ import {
   Keyboard,
   LayoutGrid,
   MessageSquare,
+  PenLine,
   Plus,
   RefreshCw,
   Search,
@@ -66,7 +67,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const router = useRouter();
   const isMac = useIsMac();
   const { toast } = useToast();
-  const { openShortcutSheet } = useWorkspaceOverlays();
+  const { openShortcutSheet, openImporter } = useWorkspaceOverlays();
   const [search, setSearch] = useState('');
 
   const indexData = useLiveQuery(async () => {
@@ -384,13 +385,29 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
           <Command.Item
             data-glide-item
             value="Import file action"
-            keywords={['upload', 'epub', 'docx', 'html', 'markdown', 'book']}
-            onSelect={() => runAndClose(() => router.push('/library?import=1'))}
+            keywords={['upload', 'epub', 'docx', 'html', 'markdown', 'book', 'folder']}
+            onSelect={() => runAndClose(() => openImporter({ tab: 'file' }))}
             className={ITEM_CLASS}
           >
             <span className="flex items-center gap-2.5">
               <Upload size={14} strokeWidth={1.75} className="text-[var(--ink-muted)]" aria-hidden="true" />
               <span>Import file</span>
+            </span>
+            <kbd className="tnum font-mono text-[11px] text-[var(--ink-muted)]">
+              {formatShortcut('alt+i', isMac)}
+            </kbd>
+          </Command.Item>
+
+          <Command.Item
+            data-glide-item
+            value="Fic idea studio action"
+            keywords={['fic', 'fanfic', 'brief', 'idea', 'prompt', 'write', 'outline']}
+            onSelect={() => runAndClose(() => router.push('/library/studio'))}
+            className={ITEM_CLASS}
+          >
+            <span className="flex items-center gap-2.5">
+              <PenLine size={14} strokeWidth={1.75} className="text-[var(--ink-muted)]" aria-hidden="true" />
+              <span>Fic idea studio</span>
             </span>
           </Command.Item>
 

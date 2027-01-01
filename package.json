@@ -22,7 +22,9 @@
     "test:text-hygiene": "tsx scripts/self-check-text-hygiene.ts",
     "test:reading-pos": "tsx scripts/self-check-reading-position.ts",
     "test:library-tags": "tsx scripts/self-check-library-tags.ts",
-    "test:date-picker": "tsx scripts/self-check-date-picker.ts"
+    "test:date-picker": "tsx scripts/self-check-date-picker.ts",
+    "test:prose-folder": "tsx scripts/self-check-prose-and-folder.ts",
+    "test:fic-studio": "tsx scripts/self-check-fic-studio.ts"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.149",

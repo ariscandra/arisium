@@ -122,7 +122,7 @@ export function startBackgroundUrlImport(rawUrl: string, pushToast: ToastFn): st
           tone: 'danger',
           durationMs: 8000,
           actionLabel: 'File tab',
-          actionHref: '/library?import=1',
+          onAction: () => workspaceBus.emit('ui:open-importer', { tab: 'file' }),
         });
         return;
       }
@@ -135,7 +135,7 @@ export function startBackgroundUrlImport(rawUrl: string, pushToast: ToastFn): st
           tone: 'danger',
           durationMs: 8000,
           actionLabel: 'File tab',
-          actionHref: '/library?import=1',
+          onAction: () => workspaceBus.emit('ui:open-importer', { tab: 'file' }),
         });
         return;
       }
@@ -176,7 +176,7 @@ export function startBackgroundUrlImport(rawUrl: string, pushToast: ToastFn): st
         tone: 'danger',
         durationMs: 8000,
         actionLabel: 'File tab',
-        actionHref: '/library?import=1',
+        onAction: () => workspaceBus.emit('ui:open-importer', { tab: 'file' }),
       });
     } finally {
       activeJobs = activeJobs.filter((job) => job.id !== id);

@@ -4,12 +4,14 @@ import {
   CheckSquare,
   ChevronLeft,
   FileText,
+  PenLine,
   Plus,
   Upload,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { SORT_ORDER_GAP } from '@/components/desk/pin-utils';
+import { useWorkspaceOverlays } from '@/components/shell/WorkspaceOverlayContext';
 import { GlideHighlightList } from '@/components/ui/GlideHighlightList';
 import { db } from '@/lib/db/dexie';
 import { mutateLocal } from '@/lib/db/mutations';
@@ -37,6 +39,7 @@ function QuickCaptureMenu({
 }) {
   const router = useRouter();
   const { toast } = useToast();
+  const { openImporter } = useWorkspaceOverlays();
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -199,12 +202,25 @@ function QuickCaptureMenu({
             data-glide-item
             onClick={() => {
               onOpenChange(false);
-              router.push('/library?import=1');
+              openImporter({ tab: 'file' });
             }}
             className="relative z-[1] flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[6px] px-2.5 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors duration-150 active:scale-[0.98]"
           >
             <Upload size={14} strokeWidth={1.75} className="text-[var(--ink-secondary)]" aria-hidden="true" />
             <span>Import file</span>
+          </button>
+
+          <button
+            type="button"
+            data-glide-item
+            onClick={() => {
+              onOpenChange(false);
+              router.push('/library/studio');
+            }}
+            className="relative z-[1] flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[6px] px-2.5 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors duration-150 active:scale-[0.98]"
+          >
+            <PenLine size={14} strokeWidth={1.75} className="text-[var(--ink-secondary)]" aria-hidden="true" />
+            <span>Fic idea studio</span>
           </button>
         </GlideHighlightList>
       ) : (

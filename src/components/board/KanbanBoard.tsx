@@ -68,6 +68,9 @@ const FILTER_PILLS: Array<{ id: BoardFilter; label: string }> = [
 
 const GCAL_OPEN_URL = 'https://calendar.google.com/calendar/r';
 
+let cachedBoardTasks: Task[] | undefined;
+const EMPTY_TASKS: Task[] = [];
+
 const KANBAN_DROP_ANIMATION: DropAnimation = {
   duration: 200,
   easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
@@ -175,14 +178,19 @@ export function KanbanBoard() {
   const draftFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const allTasks = useLiveQuery(
-    () =>
-      db.tasks
+    async () => {
+      const rows = await db.tasks
         .filter((task) => task.deletedAt === null)
-        .toArray()
-        .then((rows) => rows.sort((a, b) => a.sortOrder - b.sortOrder)),
+        .toArray();
+      rows.sort((a, b) => a.sortOrder - b.sortOrder);
+      cachedBoardTasks = rows;
+      return rows;
+    },
     [],
-    [],
+    cachedBoardTasks,
   );
+  const tasksLoaded = allTasks !== undefined;
+  const tasks = allTasks ?? EMPTY_TASKS;
 
   const calendarMeta = useLiveQuery(
     () => db._syncMeta.get('calendarStatus'),
@@ -217,11 +225,11 @@ export function KanbanBoard() {
       in_progress: [],
       done: [],
     };
-    for (const task of allTasks) {
+    for (const task of tasks) {
       grouped[task.columnId].push(task);
     }
     return grouped;
-  }, [allTasks]);
+  }, [tasks]);
 
   const tasksByColumn = useMemo(() => {
     const source = dragDraft ?? allTasksByColumn;
@@ -238,7 +246,7 @@ export function KanbanBoard() {
     if (!pending) return;
 
     const committed = [...pending.sortOrders.entries()].every(([id, sortOrder]) => {
-      const row = allTasks.find((task) => task.id === id);
+      const row = tasks.find((task) => task.id === id);
       return (
         row !== undefined &&
         row.columnId === pending.targetColumn &&
@@ -256,7 +264,7 @@ export function KanbanBoard() {
         setDragDraft(null);
       });
     }
-  }, [allTasks]);
+  }, [tasks]);
 
   useEffect(() => {
     return () => {
@@ -266,8 +274,8 @@ export function KanbanBoard() {
   }, []);
 
   const taskMap = useMemo(
-    () => new Map(allTasks.map((task) => [task.id, task])),
-    [allTasks],
+    () => new Map(tasks.map((task) => [task.id, task])),
+    [tasks],
   );
 
   const activeDragTask = activeDragId
@@ -283,7 +291,7 @@ export function KanbanBoard() {
   const showReconnectBanner =
     !bannerDismissed &&
     (calendarStatus === 'reconnect_needed' ||
-      allTasks.some((task) => task.gcalSyncStatus === 'reconnect_needed'));
+      tasks.some((task) => task.gcalSyncStatus === 'reconnect_needed'));
 
   // Handle ?reconnected=1 replay once after OAuth redirect.
   useEffect(() => {
@@ -326,7 +334,7 @@ export function KanbanBoard() {
   useEffect(() => {
     const focusId = searchParams.get('focus');
     if (!focusId || focusParamHandledRef.current === focusId) return;
-    const match = allTasks.find((task) => task.id === focusId);
+    const match = tasks.find((task) => task.id === focusId);
     if (!match) return;
     focusParamHandledRef.current = focusId;
 
@@ -348,7 +356,7 @@ export function KanbanBoard() {
       clearTimeout(timer);
       clearTimeout(pulseTimer);
     };
-  }, [searchParams, allTasks]);
+  }, [searchParams, tasks]);
 
   const handleOpenGoogleCalendar = useCallback(() => {
     window.open(GCAL_OPEN_URL, '_blank', 'noopener,noreferrer');
@@ -1030,9 +1038,11 @@ export function KanbanBoard() {
             <h1 className="font-pixel text-[20px] leading-[1.2] font-normal tracking-[0.02em] text-[var(--ink-primary)]">
               Study board
             </h1>
-            <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
-              {allTasks.length} {allTasks.length === 1 ? 'task' : 'tasks'}
-            </span>
+            {tasksLoaded ? (
+              <span className="tnum font-mono text-[11.5px] text-[var(--ink-muted)]">
+                {tasks.length} {tasks.length === 1 ? 'task' : 'tasks'}
+              </span>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1138,6 +1148,7 @@ export function KanbanBoard() {
                 columnId={col.id}
                 label={col.label}
                 tasks={tasksByColumn[col.id]}
+                isLoaded={tasksLoaded}
                 isDropTarget={overColumnId === col.id && activeDragId !== null}
                 isBoardDragging={activeDragId !== null}
                 isQuickAddOpen={quickAddColumn === col.id}

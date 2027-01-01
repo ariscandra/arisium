@@ -740,7 +740,7 @@ export function DeskHelperChip({
   onResult,
 }: DeskHelperChipProps) {
   const router = useRouter();
-  const { openCommandPalette } = useWorkspaceOverlays();
+  const { openCommandPalette, openImporter } = useWorkspaceOverlays();
 
   if (state === 'input-streaming' || !input?.action || !input?.label) {
     return null;
@@ -752,7 +752,7 @@ export function DeskHelperChip({
       if (!parsedRoute.success) return;
       router.push(parsedRoute.data);
     } else if (input.action === 'open_importer') {
-      router.push('/library?import=1');
+      openImporter({ tab: 'file' });
     } else if (input.action === 'open_command_palette') {
       openCommandPalette();
     }
