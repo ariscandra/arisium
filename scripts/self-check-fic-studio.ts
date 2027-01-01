@@ -15,9 +15,9 @@ import {
   buildFicInitialPrompt,
   buildFicManifestJson,
   buildPreAuthoringPrompt,
-  buildRoleRulesMdc,
   buildStarterKitFiles,
   buildStarterKitZipBlob,
+  buildStoryRulesMarkdown,
   createDefaultFicDraft,
   deriveFandomTags,
   deriveFicFolderSlug,
@@ -236,7 +236,8 @@ function checkDefaultBriefGeneration() {
   assert.match(brief, /references\/continuity-ledger\.md/);
   assert.match(brief, /AGENTS\.md/);
   assert.match(brief, /fic-manifest\.json/);
-  assert.match(brief, /\.cursor\/rules\/role\.mdc/);
+  assert.match(brief, /rules\/story-rules\.md/);
+  assert.doesNotMatch(brief, /\.cursor|role\.mdc|\bCursor\b/);
   assert.match(brief, /outline\/master-outline\.md/);
   assert.match(brief, /FOR WRITER REFERENCE ONLY/);
   assert.match(brief, /STRICT NO-SPOILER \/ SURPRISE-ME RULE/);
@@ -390,7 +391,7 @@ async function checkStarterKitFilesAndZip() {
     'AGENTS.md',
     'brief.md',
     'fic-manifest.json',
-    '.cursor/rules/role.mdc',
+    'rules/story-rules.md',
     'docs/prompts/pass-1-pre-authoring.md',
     'chapters/.gitkeep',
     'outline/.gitkeep',
@@ -401,19 +402,21 @@ async function checkStarterKitFilesAndZip() {
     expectedPaths,
   );
 
-  // Validate role.mdc and AGENTS.md
-  const roleMdc = buildRoleRulesMdc(draft);
-  assert.match(roleMdc, /^---\n[\s\S]*alwaysApply: true[\s\S]*\n---\n/);
-  assert.match(roleMdc, /No-Spoiler Law/);
-  assert.match(roleMdc, /Arisium Chapter Markdown Contract/);
-  assert.match(roleMdc, /No time-travel resets\./);
-  assertNoBannedCopy(roleMdc, '.cursor/rules/role.mdc');
+  // Validate rules/story-rules.md and AGENTS.md (zero Cursor references)
+  const storyRules = buildStoryRulesMarkdown(draft);
+  assert.match(storyRules, /^# Authoring Rules: /);
+  assert.match(storyRules, /No-Spoiler Law/);
+  assert.match(storyRules, /Arisium Chapter Markdown Contract/);
+  assert.match(storyRules, /No time-travel resets\./);
+  assert.doesNotMatch(storyRules, /\.cursor|role\.mdc|alwaysApply|\bCursor\b/);
+  assertNoBannedCopy(storyRules, 'rules/story-rules.md');
 
   const agentsMd = buildAgentsMd(draft);
   assert.match(agentsMd, /brief\.md/);
-  assert.match(agentsMd, /\.cursor\/rules\/role\.mdc/);
+  assert.match(agentsMd, /rules\/story-rules\.md/);
   assert.match(agentsMd, /fic-manifest\.json/);
   assert.match(agentsMd, /pass-1-pre-authoring\.md/);
+  assert.doesNotMatch(agentsMd, /\.cursor|role\.mdc|\bCursor\b/);
   assertNoBannedCopy(agentsMd, 'AGENTS.md');
 
   // Validate frozen fic-manifest.json contract
@@ -451,9 +454,10 @@ async function checkStarterKitFilesAndZip() {
       assert.equal(zippedManifest.schema, 'arisium-fic-project/v1');
       assert.equal(zippedManifest.projectId, draft.projectId);
     }
-    if (relPath === '.cursor/rules/role.mdc') {
-      const zippedRole: string = await entry.async('string');
-      assert.equal(zippedRole.includes('alwaysApply: true'), true);
+    if (relPath === 'rules/story-rules.md') {
+      const zippedRules: string = await entry.async('string');
+      assert.equal(zippedRules.includes('No-Spoiler Law'), true);
+      assert.equal(zippedRules.includes('.cursor'), false);
     }
   }
 

@@ -66,7 +66,7 @@ export const FIC_RULE_PRESETS: readonly FicRulePreset[] = [
       '- Keep inline emphasis strictly flanking text with proper surrounding spaces: `*italic*` and `**bold**` with no internal leading or trailing spaces inside delimiters.',
       '- Use `---` on its own blank-line-separated line for scene breaks.',
       '- Write clean UTF-8 punctuation directly with zero HTML entity escapes (such as `&ldquo;`, `&mdash;`, or `&nbsp;`) and zero raw HTML wrapper tags.',
-      '- Keep all non-chapter workspace documents (`AGENTS.md`, `brief.md`, `fic-manifest.json`, `.cursor/rules/`, `docs/`, `outline/`, `references/`) outside `chapters/`.',
+      '- Keep all non-chapter workspace documents (`AGENTS.md`, `brief.md`, `fic-manifest.json`, `rules/`, `docs/`, `outline/`, `references/`) outside `chapters/`.',
     ].join('\n'),
   },
   {

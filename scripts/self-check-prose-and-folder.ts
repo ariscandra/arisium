@@ -435,9 +435,9 @@ function checkPass22StarterKitManifest() {
       ].join('\n'),
     },
     {
-      relativePath: 'glass-harbor-fic/.cursor/rules/role.mdc',
-      name: 'role.mdc',
-      content: '---\ndescription: Fic authoring rule\n---\nKeep dialogue grounded.\n',
+      relativePath: 'glass-harbor-fic/rules/story-rules.md',
+      name: 'story-rules.md',
+      content: '# Authoring Rules\n\nKeep dialogue grounded.\n',
     },
     {
       relativePath: 'glass-harbor-fic/.agents/skills/continuity.md',
@@ -517,7 +517,7 @@ function checkPass22StarterKitManifest() {
   for (const expectedSkipped of [
     'glass-harbor-fic/AGENTS.md',
     'glass-harbor-fic/brief.md',
-    'glass-harbor-fic/.cursor/rules/role.mdc',
+    'glass-harbor-fic/rules/story-rules.md',
     'glass-harbor-fic/.agents/skills/continuity.md',
     'glass-harbor-fic/docs/prompts/pass-1-pre-authoring.md',
     'glass-harbor-fic/docs/prompts/pass-2-authoring.md',

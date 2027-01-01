@@ -72,7 +72,7 @@ const INSPECTABLE_KIT_PATHS: readonly string[] = [
   'AGENTS.md',
   'brief.md',
   'fic-manifest.json',
-  '.cursor/rules/role.mdc',
+  'rules/story-rules.md',
   'docs/prompts/pass-1-pre-authoring.md',
 ] as const;
 
@@ -1159,7 +1159,7 @@ export function FicIdeaStudio() {
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[11px] text-[var(--ink-muted)]">
                             {enabled
-                              ? 'Included in brief.md and .cursor/rules/role.mdc.'
+                              ? 'Included in brief.md and rules/story-rules.md.'
                               : 'Currently disabled. Toggle on to include.'}
                           </span>
                           {modified ? (

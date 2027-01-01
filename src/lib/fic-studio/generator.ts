@@ -605,7 +605,7 @@ export function buildFicBriefMarkdown(draft: FicIdeaDraft): string {
     '',
     'This workspace runs a disciplined two-pass workflow so planning quality and prose continuity never compete for the same context window:',
     '',
-    '- **Session 1 (Pre-Authoring ONLY via `docs/prompts/pass-1-pre-authoring.md`):** Research canon, resolve every `Agent\'s call` field decisively, write `references/story-bible.md`, refine `.cursor/rules/role.mdc`, author `references/style-guide.md` and `references/continuity-ledger.md`, write the writer-only `outline/master-outline.md`, run a fresh skeptic audit, size the Authoring Pass orchestration critically, update `fic-manifest.json`, and generate `docs/prompts/pass-2-authoring.md`. **ZERO chapters are written in Session 1.**',
+    '- **Session 1 (Pre-Authoring ONLY via `docs/prompts/pass-1-pre-authoring.md`):** Research canon, resolve every `Agent\'s call` field decisively, write `references/story-bible.md`, refine `rules/story-rules.md`, author `references/style-guide.md` and `references/continuity-ledger.md`, write the writer-only `outline/master-outline.md`, run a fresh skeptic audit, size the Authoring Pass orchestration critically, update `fic-manifest.json`, and generate `docs/prompts/pass-2-authoring.md`. **ZERO chapters are written in Session 1.**',
     '- **Session 2+ (Authoring Pass via `docs/prompts/pass-2-authoring.md`):** Draft chapters sequentially into `chapters/chapter-01.md`..N, update `references/continuity-ledger.md` after every chapter, verify continuity, repetition, and arisium Markdown formatting gates, and report strictly spoiler-free.',
     '',
     '## 3. Fandom & Source-Work Research Directive',
@@ -618,15 +618,15 @@ export function buildFicBriefMarkdown(draft: FicIdeaDraft): string {
     '- Document the protagonist profile (background, capabilities, flaws, physical tells, arc), any intentional canon divergences, and every resolved `Agent\'s call` creative decision.',
     '- Track live state separately in `references/continuity-ledger.md` (emotional state, injuries, promises, locations, relationships, time of day, and phrase-repetition watchlist).',
     '',
-    '## 4. Project Rules Setup (`.cursor/rules/role.mdc`)',
+    '## 4. Project Rules Setup (`rules/story-rules.md`)',
     '',
-    'A starter `.cursor/rules/role.mdc` (`alwaysApply: true`) is pre-seeded in this workspace. During Pass 1, refine and enrich it with fandom-specific voice, terminology, and naming guardrails without removing user-locked rules, hard boundaries, the No-Spoiler Law, or the Arisium Chapter Markdown Contract.',
+    'A starter `rules/story-rules.md` is pre-seeded in this workspace. During Pass 1, refine and enrich it with fandom-specific voice, terminology, and naming guardrails without removing user-locked rules, hard boundaries, the No-Spoiler Law, or the Arisium Chapter Markdown Contract.',
     '',
   ];
 
   if (activeRules.length === 0) {
     lines.push(
-      'No preset or custom rules were selected. Preserve the locked No-Spoiler Law and arisium Chapter Markdown Contract in `.cursor/rules/role.mdc`.',
+      'No preset or custom rules were selected. Preserve the locked No-Spoiler Law and arisium Chapter Markdown Contract in `rules/story-rules.md`.',
       '',
     );
   } else {
@@ -673,7 +673,7 @@ export function buildFicBriefMarkdown(draft: FicIdeaDraft): string {
     '  AGENTS.md                              # Universal agent entrypoint and spoiler-free discipline',
     '  brief.md                               # Project brief with YAML frontmatter (auto-skipped as chapter)',
     '  fic-manifest.json                      # Frozen arisium-fic-project/v1 metadata contract',
-    '  .cursor/rules/role.mdc                 # Persistent authoring rules (auto-skipped on import)',
+    '  rules/story-rules.md                   # Persistent authoring rules (auto-skipped on import)',
     '  docs/prompts/',
     '    pass-1-pre-authoring.md              # Session 1 Pre-Authoring prompt (ZERO chapters written)',
     '    pass-2-authoring.md                  # Generated at end of Pass 1 for Session 2+ drafting',
@@ -702,7 +702,7 @@ export function buildFicBriefMarkdown(draft: FicIdeaDraft): string {
   return lines.join('\n').trimEnd() + '\n';
 }
 
-export function buildRoleRulesMdc(draft: FicIdeaDraft): string {
+export function buildStoryRulesMarkdown(draft: FicIdeaDraft): string {
   const displayTitle = resolveDisplayTitle(draft);
   const cleanFandoms = formatFieldValue(
     draft.fandoms,
@@ -714,11 +714,6 @@ export function buildRoleRulesMdc(draft: FicIdeaDraft): string {
   const activeIds = new Set(activeRules.map((rule) => rule.id));
 
   const lines: string[] = [
-    '---',
-    `description: Persistent authoring rules, spoiler law, and arisium Markdown contract for ${escapeYamlString(displayTitle)}.`,
-    'alwaysApply: true',
-    '---',
-    '',
     `# Authoring Rules: ${displayTitle}`,
     '',
     '## Project Identity',
@@ -749,7 +744,7 @@ export function buildRoleRulesMdc(draft: FicIdeaDraft): string {
     '- Use `---` on its own blank-line-separated line for scene breaks.',
     '- Write UTF-8 punctuation directly with ZERO HTML entities (`&nbsp;`, `&mdash;`, `&ldquo;`) and ZERO raw HTML wrapper tags.',
     `- Meet at least ${minWordsFormatted} words per chapter and close with \`Word count: N,NNN\`.`,
-    '- Keep all non-chapter workspace files (`AGENTS.md`, `brief.md`, `fic-manifest.json`, `.cursor/rules/`, `docs/`, `outline/`, `references/`) outside `chapters/`.',
+    '- Keep all non-chapter workspace files (`AGENTS.md`, `brief.md`, `fic-manifest.json`, `rules/`, `docs/`, `outline/`, `references/`) outside `chapters/`.',
     '',
   ];
 
@@ -805,12 +800,12 @@ export function buildAgentsMd(draft: FicIdeaDraft): string {
   const lines: string[] = [
     `# AGENTS.md: ${displayTitle}`,
     '',
-    'Universal instructions for any coding or writing agent working in this fic workspace (Antigravity, Cursor, Claude Code, Codex).',
+    'Universal instructions for any coding or writing agent working in this fic workspace (Antigravity, Claude Code, Codex, and other workspace agents).',
     '',
     '## Read First',
     '',
     '1. `brief.md`: Authoritative story concept, constraints, active rules, and fields marked `Agent\'s call`.',
-    '2. `.cursor/rules/role.mdc`: Persistent authoring rules, voice guardrails, No-Spoiler Law, and Arisium Chapter Markdown Contract (`alwaysApply: true`).',
+    '2. `rules/story-rules.md`: Persistent authoring rules, voice guardrails, No-Spoiler Law, and Arisium Chapter Markdown Contract.',
     '3. `fic-manifest.json`: Frozen `arisium-fic-project/v1` metadata file read by arisium Library Import.',
     '',
     '## Workspace Map',
@@ -896,7 +891,7 @@ export function wrapAntigravityPrompt(
     prompt.trimEnd(),
     '',
     '---',
-    'Execute Pass 1 (Phases 1 through 5) autonomously using `AGENTS.md`, `brief.md`, `.cursor/rules/role.mdc`, and `fic-manifest.json` in the workspace root. Do NOT write any chapter files in Session 1. Generate `docs/prompts/pass-2-authoring.md`, update `fic-manifest.json` spoiler-free, and reply strictly using Section 8.',
+    'Execute Pass 1 (Phases 1 through 5) autonomously using `AGENTS.md`, `brief.md`, `rules/story-rules.md`, and `fic-manifest.json` in the workspace root. Do NOT write any chapter files in Session 1. Generate `docs/prompts/pass-2-authoring.md`, update `fic-manifest.json` spoiler-free, and reply strictly using Section 8.',
   );
   return metaLines.join('\n') + '\n';
 }
@@ -931,7 +926,7 @@ export function buildPreAuthoringPrompt(
     '## 2. Lean Preflights',
     '',
     'Before creating or editing any file:',
-    '1. Read `AGENTS.md`, `brief.md`, `.cursor/rules/role.mdc`, and `fic-manifest.json` in full. Treat every user requirement, active rule, and hard boundary as authoritative.',
+    '1. Read `AGENTS.md`, `brief.md`, `rules/story-rules.md`, and `fic-manifest.json` in full. Treat every user requirement, active rule, and hard boundary as authoritative.',
     '2. Inspect existing files in the workspace so you never overwrite existing work or duplicate reference docs.',
     `3. Lock your reporting posture immediately: ${
       isStrictSurprise
@@ -951,7 +946,7 @@ export function buildPreAuthoringPrompt(
     '',
     '## 4. Phase 2: Rules Refinement, Style Guide & Continuity Ledger',
     '',
-    '- **Refine `.cursor/rules/role.mdc`:** Enrich the starter `.cursor/rules/role.mdc` (`alwaysApply: true`) with fandom-specific voice cues, terminology spelling, and character naming guardrails discovered in Phase 1. NEVER delete user-locked rules, hard boundaries, the No-Spoiler Law, or the Arisium Chapter Markdown Contract.',
+    '- **Refine `rules/story-rules.md`:** Enrich the starter `rules/story-rules.md` with fandom-specific voice cues, terminology spelling, and character naming guardrails discovered in Phase 1. NEVER delete user-locked rules, hard boundaries, the No-Spoiler Law, or the Arisium Chapter Markdown Contract.',
     '- **Author `references/style-guide.md`:** Define deep POV discipline, sentence and paragraph rhythm, dialogue craft (contractions, subtext, zero info-dumping), pacing contrast between action and quiet scenes, sensory grounding, and anti-repetition rules calibrated to this fandom and rating.',
     '- **Initialize `references/continuity-ledger.md`:** Create a clean structured ledger ready for Chapter 1 onward tracking:',
     '  - Emotional state and unresolved tensions',
@@ -971,9 +966,9 @@ export function buildPreAuthoringPrompt(
     '',
     '## 6. Phase 4: Fresh Skeptic Pre-Authoring Audit',
     '',
-    '- Audit `references/story-bible.md`, `references/style-guide.md`, `references/continuity-ledger.md`, `outline/master-outline.md`, and `.cursor/rules/role.mdc` critically before preparing Pass 2.',
+    '- Audit `references/story-bible.md`, `references/style-guide.md`, `references/continuity-ledger.md`, `outline/master-outline.md`, and `rules/story-rules.md` critically before preparing Pass 2.',
     '- For multi-arc or complex casts, invoke a fresh review subagent with zero drafting bias to run this audit; for short single-arc works, perform a dedicated skeptic audit pass directly.',
-    '- Check explicitly for: canon contradictions, pacing drag or filler arcs, unjustified OOC drift, conflicting rules in `.cursor/rules/role.mdc`, missing continuity-ledger columns, and accidental spoiler leaks.',
+    '- Check explicitly for: canon contradictions, pacing drag or filler arcs, unjustified OOC drift, conflicting rules in `rules/story-rules.md`, missing continuity-ledger columns, and accidental spoiler leaks.',
     '- Fix every blocking finding directly in the files before moving to Phase 5.',
     '',
     '## 7. Phase 5: Critical Authoring Orchestration Sizing & Pass 2 Handoff',
@@ -995,7 +990,7 @@ export function buildPreAuthoringPrompt(
     '',
     'Write a complete, self-contained `docs/prompts/pass-2-authoring.md` modeled on the standard multi-pass prompt template:',
     '1. **Header & Session Posture:** Pass 2 Authoring Lead, finalized title, exact chapter batch to write in Pass 2, and spoiler posture.',
-    '2. **Lean Preflights:** Read `AGENTS.md`, `brief.md`, `.cursor/rules/role.mdc`, `fic-manifest.json`, `references/story-bible.md`, `references/style-guide.md`, `references/continuity-ledger.md`, and `outline/master-outline.md`.',
+    '2. **Lean Preflights:** Read `AGENTS.md`, `brief.md`, `rules/story-rules.md`, `fic-manifest.json`, `references/story-bible.md`, `references/style-guide.md`, `references/continuity-ledger.md`, and `outline/master-outline.md`.',
     '3. **Orchestration Decision:** Name the exact topology chosen in 7.1 (Lead-only or Lead Author + fresh Continuity & Repetition Auditor, referencing `.agents/pass-2-authoring/` only if created) and enforce sequential chapter drafting.',
     '4. **Sequential Chapter Authoring Loop:** Draft one complete chapter at a time into `chapters/chapter-01.md`..N (meeting or exceeding the word-count floor with zero summarizing or truncation), update `references/continuity-ledger.md` after every chapter, and run the repetition and continuity check before moving to the next chapter.',
     '5. **Hard Verification Gates:** Verify every chapter file against the Arisium Clean Markdown Contract (`chapters/chapter-NN.md`, single leading `# Chapter N: Title`, blank-line paragraphs with ZERO 4-space indents, clean `*italic*`/`**bold**` flanking, `---` scene breaks, clean UTF-8 punctuation with zero HTML entities, word-count floor, and trailing `Word count: N,NNN`).',
@@ -1017,7 +1012,7 @@ export function buildPreAuthoringPrompt(
     '',
     '**Definition of Done (DoD):**',
     '- [ ] ZERO chapter files created inside `chapters/` during Session 1.',
-    '- [ ] `references/story-bible.md`, `references/style-guide.md`, `references/continuity-ledger.md`, `outline/master-outline.md`, and refined `.cursor/rules/role.mdc` are written and pass the Phase 4 skeptic audit.',
+    '- [ ] `references/story-bible.md`, `references/style-guide.md`, `references/continuity-ledger.md`, `outline/master-outline.md`, and refined `rules/story-rules.md` are written and pass the Phase 4 skeptic audit.',
     '- [ ] `fic-manifest.json` is valid JSON matching `arisium-fic-project/v1` with spoiler-free metadata.',
     '- [ ] `docs/prompts/pass-2-authoring.md` is written and ready for Session 2 (plus `.agents/pass-2-authoring/` only if subagents are justified).',
     '- [ ] Final reply strictly obeys the Spoiler-Free Reporting Contract above.',
@@ -1068,8 +1063,8 @@ export function buildStarterKitFiles(
       content: buildFicManifestJson(draft, { createdAt: overrides?.createdAt }),
     },
     {
-      path: '.cursor/rules/role.mdc',
-      content: buildRoleRulesMdc(draft),
+      path: 'rules/story-rules.md',
+      content: buildStoryRulesMarkdown(draft),
     },
     {
       path: 'docs/prompts/pass-1-pre-authoring.md',
