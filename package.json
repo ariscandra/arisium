@@ -24,7 +24,8 @@
     "test:library-tags": "tsx scripts/self-check-library-tags.ts",
     "test:date-picker": "tsx scripts/self-check-date-picker.ts",
     "test:prose-folder": "tsx scripts/self-check-prose-and-folder.ts",
-    "test:fic-studio": "tsx scripts/self-check-fic-studio.ts"
+    "test:fic-studio": "tsx scripts/self-check-fic-studio.ts",
+    "test:define": "tsx scripts/self-check-define.ts"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.149",

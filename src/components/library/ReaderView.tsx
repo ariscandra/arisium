@@ -1360,6 +1360,7 @@ export function ReaderView({ documentId }: ReaderViewProps) {
 
       <SelectionPopover
         containerRef={sheetRef}
+        bookTitle={doc.title}
         onAskMochi={handleAskMochi}
         onCopyQuote={(q) => void handleCopyQuote(q)}
         onAddToNotes={(q) => void handleAddToNotes(q)}
