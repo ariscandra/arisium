@@ -440,9 +440,14 @@ function checkPass22StarterKitManifest() {
       content: '# Authoring Rules\n\nKeep dialogue grounded.\n',
     },
     {
-      relativePath: 'glass-harbor-fic/.agents/skills/continuity.md',
-      name: 'continuity.md',
-      content: '# Continuity check\n\nVerify timestamps.\n',
+      relativePath: 'glass-harbor-fic/.agents/continuity-auditor.md',
+      name: 'continuity-auditor.md',
+      content: '# Act Continuity Auditor\n\nRead-only once per Act.\n',
+    },
+    {
+      relativePath: 'glass-harbor-fic/docs/prompts/TEMPLATE.md',
+      name: 'TEMPLATE.md',
+      content: '# Preset Prepared Prompt Template\n\n8-section structure.\n',
     },
     {
       relativePath: 'glass-harbor-fic/docs/prompts/pass-1-pre-authoring.md',
@@ -450,9 +455,19 @@ function checkPass22StarterKitManifest() {
       content: '# Pass 1 Pre-Authoring\n\nOutline beats before drafting.\n',
     },
     {
-      relativePath: 'glass-harbor-fic/docs/prompts/pass-2-authoring.md',
-      name: 'pass-2-authoring.md',
-      content: '# Pass 2 Authoring\n\nDraft scene by scene.\n',
+      relativePath: 'glass-harbor-fic/docs/prompts/pass-2-act-1.md',
+      name: 'pass-2-act-1.md',
+      content: '# Pass 2 Act 1\n\nDraft scene by scene.\n',
+    },
+    {
+      relativePath: 'glass-harbor-fic/tools/verify-chapters.mjs',
+      name: 'verify-chapters.mjs',
+      content: 'console.log("verifier");\n',
+    },
+    {
+      relativePath: 'glass-harbor-fic/tools/README.md',
+      name: 'README.md',
+      content: '# Verifier notes\n',
     },
     {
       relativePath: 'glass-harbor-fic/outline/master-outline.md',
@@ -463,6 +478,11 @@ function checkPass22StarterKitManifest() {
       relativePath: 'glass-harbor-fic/references/story-bible.md',
       name: 'story-bible.md',
       content: '# Story Bible\n\nHarbor map and character ledger.\n',
+    },
+    {
+      relativePath: 'glass-harbor-fic/references/continuity-ledger.md',
+      name: 'continuity-ledger.md',
+      content: '# Continuity Ledger\n\nLive handoff state.\n',
     },
     {
       relativePath: 'glass-harbor-fic/chapters/.gitkeep',
@@ -507,9 +527,10 @@ function checkPass22StarterKitManifest() {
     ['Chapter 1: Salt Line', 'Chapter 2: Low Tide'],
   );
 
-  // Neither fic-manifest.json nor .gitkeep appear in classified chapter lists
+  // Neither fic-manifest.json, tools/verify-chapters.mjs, nor .gitkeep appear in classified chapter lists
   const allPaths = new Set(preview.files.map((f) => f.relativePath));
   assert.equal(allPaths.has('glass-harbor-fic/fic-manifest.json'), false);
+  assert.equal(allPaths.has('glass-harbor-fic/tools/verify-chapters.mjs'), false);
   assert.equal(allPaths.has('glass-harbor-fic/chapters/.gitkeep'), false);
 
   // All starter-kit workspace files are auto-skipped
@@ -518,11 +539,14 @@ function checkPass22StarterKitManifest() {
     'glass-harbor-fic/AGENTS.md',
     'glass-harbor-fic/brief.md',
     'glass-harbor-fic/rules/story-rules.md',
-    'glass-harbor-fic/.agents/skills/continuity.md',
+    'glass-harbor-fic/.agents/continuity-auditor.md',
+    'glass-harbor-fic/docs/prompts/TEMPLATE.md',
     'glass-harbor-fic/docs/prompts/pass-1-pre-authoring.md',
-    'glass-harbor-fic/docs/prompts/pass-2-authoring.md',
+    'glass-harbor-fic/docs/prompts/pass-2-act-1.md',
+    'glass-harbor-fic/tools/README.md',
     'glass-harbor-fic/outline/master-outline.md',
     'glass-harbor-fic/references/story-bible.md',
+    'glass-harbor-fic/references/continuity-ledger.md',
   ]) {
     assert.ok(
       skippedPaths.has(expectedSkipped),

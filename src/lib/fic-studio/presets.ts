@@ -58,15 +58,16 @@ export const FIC_RULE_PRESETS: readonly FicRulePreset[] = [
     category: 'formatting',
     defaultEnabled: true,
     summary:
-      'Write chapters to chapters/chapter-NN.md with clean CommonMark emphasis, blank-line paragraphs, and zero 4-space indents.',
+      'Write chapters to chapters/chapter-NN.md with blank-line paragraphs, zero consecutive prose lines, clean emphasis, and exact footer parity.',
     body: [
       '- Save every authored chapter inside `chapters/` using zero-padded sequential filenames: `chapters/chapter-01.md`, `chapters/chapter-02.md`, and so on (with optional `chapters/prologue.md` and `chapters/epilogue.md`).',
       '- Start each chapter file with a single H1 heading in the form `# Chapter N: Title`.',
-      '- Separate paragraphs with a single blank line and use ZERO leading spaces or tabs at the start of any paragraph (never indent paragraphs by 4 spaces, which CommonMark treats as code blocks).',
-      '- Keep inline emphasis strictly flanking text with proper surrounding spaces: `*italic*` and `**bold**` with no internal leading or trailing spaces inside delimiters.',
-      '- Use `---` on its own blank-line-separated line for scene breaks.',
+      '- Separate every paragraph with a single blank line, leave ZERO consecutive non-blank prose lines (prevents CommonMark paragraph collapse), and use ZERO leading spaces or tabs at the start of any paragraph (never indent paragraphs by 4 spaces, which CommonMark treats as code blocks).',
+      '- Keep inline emphasis strictly flanking text with proper surrounding spaces: `*italic*` and `**bold**` with balanced delimiters, no escaped asterisks, no internal leading or trailing spaces, and no letter-fused boundaries.',
+      '- Use `---` on its own line with a blank line above and below for scene breaks.',
       '- Write clean UTF-8 punctuation directly with zero HTML entity escapes (such as `&ldquo;`, `&mdash;`, or `&nbsp;`) and zero raw HTML wrapper tags.',
-      '- Keep all non-chapter workspace documents (`AGENTS.md`, `brief.md`, `fic-manifest.json`, `rules/`, `docs/`, `outline/`, `references/`) outside `chapters/`.',
+      '- Meet the minimum body word floor and close each chapter with an exact `Word count: N,NNN` footer verified by `tools/verify-chapters.mjs`.',
+      '- Keep all non-chapter workspace files (`AGENTS.md`, `brief.md`, `fic-manifest.json`, `rules/`, `docs/`, `outline/`, `references/`, `tools/`, `.agents/`) outside `chapters/`.',
     ].join('\n'),
   },
   {
@@ -102,11 +103,12 @@ export const FIC_RULE_PRESETS: readonly FicRulePreset[] = [
     category: 'quality',
     defaultEnabled: true,
     summary:
-      'Never recycle signature metaphors, similes, or distinctive phrasing across chapters; audit prior chapters after drafting.',
+      'Reserve signature metaphors for one moment; track spent motifs and capped phrases in continuity-ledger.md and enforce via verify-chapters.',
     body: [
       '- Reserve striking images, similes, metaphors, and distinctive sentence constructions for a single moment.',
       '- Avoid repeating the same verbs, adjectives, or body-language tics within a paragraph or across adjacent scenes.',
-      '- After drafting each chapter, check it against previous chapters and `references/continuity-ledger.md` for recycled phrasing and tighten repeats before finalizing.',
+      '- Log banned phrases, per-Act capped phrases, and newly spent signature motifs in `references/continuity-ledger.md` after every chapter.',
+      '- Enforce banned phrases, Act-capped windows, spent-motif leaks, doubled words, and opening-crutch warnings deterministically via `node tools/verify-chapters.mjs` instead of re-reading full prior chapters.',
     ].join('\n'),
   },
   {
@@ -115,15 +117,15 @@ export const FIC_RULE_PRESETS: readonly FicRulePreset[] = [
     category: 'quality',
     defaultEnabled: true,
     summary:
-      'Verify emotional state, injuries, promises, time of day, locations, and relationship state before each chapter.',
+      'Ground each chapter from continuity-ledger.md, scoped outline/bible slices, and the closing ~30 lines of the prior chapter.',
     body: [
-      '- Before writing a new chapter, review prior chapters, `references/story-bible.md`, and `references/continuity-ledger.md` to verify:',
-      '  - Emotional continuity and unresolved tensions',
-      '  - Injuries, fatigue, and physical state',
-      '  - Promises, debts, and information each character actually knows',
-      '  - Time of day, weather, and environmental consistency',
-      '  - Exact locations, inventory, and relationship progression',
-      '  - Consequences of prior chapter outcomes',
+      '- Before writing a new chapter, read `references/continuity-ledger.md`, ONLY the current Act slice of `outline/master-outline.md`, ONLY relevant sections of `references/story-bible.md`, and ONLY the closing ~30 lines of the immediately preceding chapter to verify:',
+      '  - Current world/timeline anchor, time of day, weather, and seam voice',
+      '  - Character physical state, injuries, fatigue, and inventory',
+      '  - Promises, debts, and per-character knowledge boundaries (zero knowledge leaks)',
+      '  - Relationship progression and active emotional tensions',
+      '  - Permanent casualties and irreversible world-state changes',
+      '- Update `references/continuity-ledger.md` with compact 2 to 3 line chapter deltas immediately after finishing each chapter.',
     ].join('\n'),
   },
   {

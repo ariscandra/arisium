@@ -55,6 +55,7 @@ const WORKSPACE_DIR_NAMES = new Set([
   'rules',
   'docs',
   'prompts',
+  'tools',
 ]);
 
 const METADATA_STEMS = new Set(['brief', 'book']);
@@ -68,6 +69,9 @@ const SKIP_STEMS = new Set([
   'master-outline',
   'story-bible',
   'style-guide',
+  'continuity-ledger',
+  'continuity-auditor',
+  'template',
   'rules',
   'notes',
   'characters',

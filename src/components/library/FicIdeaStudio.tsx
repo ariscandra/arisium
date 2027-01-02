@@ -73,13 +73,16 @@ const INSPECTABLE_KIT_PATHS: readonly string[] = [
   'brief.md',
   'fic-manifest.json',
   'rules/story-rules.md',
+  'docs/prompts/TEMPLATE.md',
   'docs/prompts/pass-1-pre-authoring.md',
+  'references/continuity-ledger.md',
+  'tools/verify-chapters.mjs',
+  '.agents/continuity-auditor.md',
 ] as const;
 
 const SCAFFOLD_EMPTY_DIRS: readonly string[] = [
   'chapters/',
   'outline/',
-  'references/',
 ] as const;
 
 const INPUT_CLASS =
@@ -1376,8 +1379,9 @@ export function FicIdeaStudio() {
 
                   <div
                     role="listbox"
+                    data-lenis-prevent
                     aria-label="Starter kit files"
-                    className="space-y-0.5"
+                    className="max-h-[205px] space-y-0.5 overflow-y-auto pr-0.5"
                   >
                     {INSPECTABLE_KIT_PATHS.map((filePath) => {
                       const entry = kitBundle.files.find(
@@ -1667,7 +1671,7 @@ export function FicIdeaStudio() {
 
           {/* Quiet 3-step handoff micro-guide */}
           <div className="border-t border-[var(--border-subtle)] px-4 py-3 text-[12px] leading-[1.5] text-[var(--ink-muted)]">
-            1. Export or unzip the project folder and open it in your agent. 2. Run the Pre-authoring prompt in Session 1 to research, outline, and generate Pass 2. 3. Run the Authoring pass, then drop the folder into Import.
+            1. Export or unzip the project folder and open it in your agent. 2. Run Pass 1 to research, outline, and slice Act and final prompts from docs/prompts/TEMPLATE.md. 3. Run each Act pass and the final audit, then drop the folder into Import.
           </div>
         </aside>
       </div>
